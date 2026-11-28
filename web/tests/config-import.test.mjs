@@ -108,6 +108,18 @@ test("main and mixed context configurations cannot become a custom HTTP or strea
   ]) await assert.rejects(previewImport(input, "", {}, "http"));
 });
 
+test("a plain or wrapped HTTP map uses the atomic file import even for an existing setting", async t => {
+  t.mock.method(globalThis, "fetch", () => assert.fail("previewing the editor must not update settings"));
+  const input = "map $host $route { default new; }";
+  const state = {settings: {routing: {maps: [{variable: "$route", default: "old"}]}}};
+  for (const text of [input, "http { " + input + " }"]) {
+    const {sourceForm} = await previewImport(text, "", state, "http");
+    assert.equal(sourceForm.entry.file.content.trim(), input);
+    assert.equal(sourceForm.entry.file.name, "custom-import.conf");
+    assert.equal(state.settings.routing.maps[0].default, "old");
+  }
+});
+
 test("HTTP-only managed routing forms do not take ownership of stream routing definitions", async t => {
   t.mock.method(globalThis, "fetch", () => assert.fail("stream maps do not use the HTTP settings API"));
   const input = "map $remote_addr $origin { default 127.0.0.1:9000; }";
@@ -256,4 +268,42 @@ test("unsupported pool directives keep comments and all servers in the original 
   });
   assert.match((await createCustomConfig({name:"custom-app.conf",content},emptyState)).reason,/第 3 行.*zone/);
   assert.deepEqual(paths,["/api/custom-configs"]);
+});
+
+test("edit a commented HTTP site with a source-file upstream and a literal hash", async () => {
+  const {sourceRulePools} = await vite.ssrLoadModule("/src/customConfigCreate.ts");
+  const {readCommentedBlocks} = await vite.ssrLoadModule("/src/configComments.ts");
+  const {sourceEntries, sourceRuleCandidate, updateSourceBlock, parameterGroups} = await vite.ssrLoadModule("/src/nginxConfig.ts");
+  const prefix = "upstream qa052_nodes { server 127.0.0.1:38452; }\n\n";
+  const raw = 'server {\n    listen 38452; # 052 测试入口\n    server_name example.test;\n    location / { proxy_pass http://qa052_nodes/__qa_backend; # 052 引用服务组\n    }\n    location = /__qa_backend { return 200 "qa#052"; }\n}';
+  const file = {name:"custom-issue5-metrics.conf", content:prefix + raw + "\n"};
+  const [entry] = sourceEntries([file]);
+  const pools = sourceRulePools(entry, {custom_configs:[file], upstream_pools:[]});
+  const {rule, source} = sourceRuleCandidate(entry, [], pools.ids);
+  assert.equal(pools.temporary[0].nginx_name, "qa052_nodes");
+  assert.equal(rule.root_location.upstream_pool_id, pools.temporary[0].id);
+  assert.equal(rule.locations[0].settings.return_target, "qa#052");
+  assert.equal(parameterGroups({file:{...file,content:raw}},entry.line)[0].line, 3);
+  assert.deepEqual(readCommentedBlocks(raw)[0].comments.map(c=>[c.text, c.anchor]), [
+    ["# 052 测试入口", "/server:0/listen:0"], ["# 052 引用服务组", "/server:0/location /:0/proxy_pass:0"],
+  ]);
+  const tracking = '    set $fnproxy_rule_id "0123456789ab";';
+  const tracked = raw.replace("    listen", tracking + " # 追踪\n    listen");
+  const trackedFile = {...file, content:prefix + tracked};
+  const original = sourceEntries([trackedFile])[0];
+  const {sourceBlock} = await vite.ssrLoadModule("/src/nginxConfig.ts");
+  const edited = updateSourceBlock(sourceBlock(original).source, tracked.replace("0123456789ab","abcdef123456").replace("38452","38454"));
+  assert.equal(edited.content, prefix + tracked.replace("38452","38454"));
+  assert.equal(updateSourceBlock(source, raw.replace("    listen",tracking+"\n    listen")).content, file.content);
+});
+
+test("a disabled source site may reference an upstream with the display name of a managed pool", async () => {
+  const {sourceRulePools} = await vite.ssrLoadModule("/src/customConfigCreate.ts");
+  const file = {name:"custom-old.conf",content:"upstream qa052_nodes { server 127.0.0.1:38452; }"};
+  const managed = {id:"abcdef123456", name:"qa052_nodes",protocol:"http"};
+  const {ids,temporary:[source]} = sourceRulePools({disabled:true,targets:["http://qa052_nodes/path"]},{upstream_pools:[managed],custom_configs:[file]});
+  assert.equal(source.nginx_name,"qa052_nodes");
+  assert.notEqual(source.name,managed.name);
+  assert.equal(ids.get("qa052_nodes"),source.id);
+  assert.equal(ids.get("fnproxy_up_abcdef123456"),managed.id);
 });

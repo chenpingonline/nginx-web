@@ -104,12 +104,12 @@ func TestDynamicRoutingAcceptsEmptyOutputs(t *testing.T) {
 		Geos:   []GeoDefinition{{Name: "area", Variable: "$area", Entries: []KeyValue{{Key: "127.0.0.1"}}}},
 		Splits: []SplitDefinition{{Name: "variant", Source: "$request_id", Variable: "$variant", Entries: []KeyValue{{Key: "*"}}}},
 	}
-	if err := validateDynamicRouting(settings); err != nil {
+	if err := ValidateRouting(settings); err != nil {
 		t.Fatal(err)
 	}
 	settings.Maps[0].Entries[0].Key = ""
-	if err := validateDynamicRouting(settings); err == nil {
-		t.Fatal("empty map key accepted")
+	if err := ValidateRouting(settings); err != nil {
+		t.Fatal("empty HTTP map key must match an absent header", err)
 	}
 }
 

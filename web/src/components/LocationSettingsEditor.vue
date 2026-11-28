@@ -37,7 +37,7 @@ const tryFilesId = useId();
 const addRewrite = () => props.model.rewrites.push({ pattern: "^/(.*)$", replacement: "/$1", flag: "last" });
 const addHeader = (kind: "request_headers" | "response_headers") =>
   props.model[kind].push({ name: "", value: "", always: kind === "response_headers" });
-const changeBackend = () => { if (props.model.backend_type !== "static") props.model.dav.enabled = false; };
+const changeBackend = () => { if (props.model.backend_type !== "static") props.model.dav.enabled = false; if (!["fastcgi","uwsgi","scgi"].includes(props.model.backend_type)) delete props.model.gateway_params; };
 const backendLabelId = useId();
 const commonBackends = [
   { value: "proxy", label: "反向代理" },
@@ -51,6 +51,7 @@ const advancedBackends = [
   { value: "scgi", label: "SCGI" },
   { value: "memcached", label: "Memcached" },
   { value: "status", label: "连接状态" },
+  { value: "access", label: "访问控制" },
 ] as const;
 function selectBackend(value: LocationSettings["backend_type"]) {
   props.model.backend_type = value;
@@ -72,6 +73,7 @@ const backendHelp = computed(() => ({
   uwsgi: "连接使用 uWSGI 协议的应用服务。",
   scgi: "连接使用 SCGI 协议的应用服务。",
   memcached: "从 Memcached 读取缓存内容。",
+  access: "按允许和拒绝列表控制访问。",
   status: "显示 Nginx 的活动连接和请求统计，请限制访问范围。",
 })[props.model.backend_type]);
 const pickingDirectory = ref(false);
@@ -235,9 +237,21 @@ async function directoryAction(action: "select" | "authorize") {
         <div v-for="field in timeoutFields" :key="field.key" class="field timeout-field"><label :for="timeoutId+field.key">{{ field.label }}</label><NginxQuantityInput :id="timeoutId+field.key" unit="seconds" optional class="input" min="1" :max="field.max" placeholder="继承规则" :model-value="model[field.key]" @update:model-value="model[field.key] = $event" @clear="delete model[field.key]" /></div>
       </template>
     </template>
+    <template v-if="model.gateway_params">
+      <div v-for="(param,i) in model.gateway_params" :key="i" class="field full"><label>协议参数 {{ i+1 }}</label><div class="inline-row"><input v-model="param.name" aria-label="协议参数名" class="input" required /><input v-model="param.value" aria-label="协议参数值" class="input" /></div></div>
+    </template>
+    <template v-if="model.conditional_return">
+      <div class="field"><label>条件变量</label><input v-model="model.conditional_return.variable" class="input" /></div>
+      <div class="field"><label>等于</label><input v-model="model.conditional_return.equals" class="input" /></div>
+      <div class="field"><label>满足时返回</label><input v-model.number="model.conditional_return.code" class="input" type="number" /></div>
+      <div class="field"><label>条件响应内容</label><textarea v-model="model.conditional_return.text" class="textarea"></textarea></div>
+    </template>
+    <div v-if="model.default_type" class="field"><label>默认内容类型</label><input v-model="model.default_type" class="input" /></div>
+    <div v-if="model.limit_req_zone" class="field"><label>请求限流区域</label><input v-model="model.limit_req_zone" class="input" /></div>
+    <div v-if="model.limit_req_status" class="field"><label>限流状态码</label><input v-model.number="model.limit_req_status" type="number" class="input" /></div>
     <template v-if="model.backend_type === 'return'">
       <div class="field"><label>状态码</label><input v-model.number="model.return_code" class="input" type="number" min="200" max="599" /></div>
-      <div class="field"><label>返回目标 / 内容</label><input v-model="model.return_target" class="input" placeholder="https://example.com$request_uri" /></div>
+      <div class="field"><label>返回目标 / 内容</label><textarea v-model="model.return_target" class="textarea" rows="1" placeholder="https://example.com$request_uri"></textarea></div>
     </template>
 
     <details class="path-advanced full">

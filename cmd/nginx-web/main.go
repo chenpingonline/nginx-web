@@ -48,10 +48,16 @@ func main() {
 	case "serve":
 		fatalIf(application.Serve())
 	case "init":
+		if len(os.Args) == 3 && os.Args[2] == "--recover-config" {
+			result, err := appService.PrepareInstall()
+			fatalIf(err)
+			printJSON(result)
+			break
+		}
 		var previous string
 		if len(os.Args) > 2 {
 			if len(os.Args) != 4 || os.Args[2] != "--upgrade-from" {
-				log.Fatal("用法: init [--upgrade-from VERSION]")
+				log.Fatal("用法: init [--recover-config | --upgrade-from VERSION]")
 			}
 			previous = os.Args[3]
 		}

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  customMapDefinitions,
   importBlocks,
+  locateEditedSite,
   parseConfig,
   sourceEntries,
   sourceBlock,
@@ -18,6 +20,64 @@ test("preserve line offsets, skip maps, and handle escaped or quoted delimiters"
   assert.equal(content.slice(entries[1].start, entries[1].start + 6), "server");
   assert.throws(() => parseConfig("server { listen 80;"), /第 1 行/);
 });
+test("custom maps keep their source line and context across mixed files", () => {
+  const http = { name: "custom-app.conf", content: [
+    "# map $ignored $comment {}", "map $host $route { default main; }",
+    'server { return 200 "map $x $y {}"; }', 'map "$host:$uri" $key { default ""; }',
+  ].join("\n") };
+  const stream = { name: "custom-app.stream", content: "map $remote_addr $route { default tcp; }" };
+  const invalid = { name: "custom-broken.conf", content: "map $a $b {" };
+  const { maps, unreadable } = customMapDefinitions([http, invalid, stream]);
+  assert.deepEqual(maps.map(m => [m.file.name, m.scope, m.source, m.variable, m.line]), [
+    [http.name, "HTTP 全局", "$host", "$route", 2],
+    [http.name, "HTTP 全局", "$host:$uri", "$key", 4],
+    [stream.name, "Stream 全局", "$remote_addr", "$route", 1],
+  ]);
+  assert.deepEqual(unreadable, [invalid]);
+});
+
+test("custom site summaries show only the root route's static directory alongside upstreams", () => {
+  const content = `server { listen 39769; location / { root "/srv/static site"; } }
+    server { root /srv/www; location / { try_files $uri /index.html; }
+      location /assets/ { alias /srv/assets/; }
+      location /api/ { proxy_pass http://api; }
+    }
+    server { root /srv/default; location / { proxy_pass http://other; } location /assets { root /srv/assets; } }
+    server { root /srv/default; location ^~ / { alias /srv/site/; } }
+    server { location /assets { root /srv/assets; } }
+    server { root /srv/site; location / { root /srv/other; } location = / { return 204; } }
+    server { root /srv/fallback; }`;
+  const [files, mixed, proxy, override, subpath, exact, fallback] = sourceEntries([{name: "custom-static.conf", content}]);
+  assert.equal(files.staticPath, "/srv/static site");
+  assert.deepEqual(files.targets, []);
+  assert.equal(mixed.staticPath, "/srv/www");
+  assert.deepEqual(mixed.summaryTargets, []);
+  assert.deepEqual(mixed.targets, ["http://api"]);
+  assert.equal(proxy.staticPath, undefined);
+  assert.deepEqual(proxy.targets, ["http://other"]);
+  assert.equal(override.staticPath, "/srv/site/");
+  assert.equal(subpath.staticPath, undefined);
+  assert.equal(exact.staticPath, undefined);
+  assert.equal(fallback.staticPath, "/srv/fallback");
+});
+
+test("custom site summaries show root upstreams and keep subpath upstreams available to the editor", () => {
+  const content = `server { location /api { proxy_pass http://api; }
+      location / { proxy_pass http://main; location /nested { proxy_pass http://nested; } }
+    }
+    server { location ^~ / { proxy_pass http://prefix; } location = / { fastcgi_pass unix:/app.sock; } }
+    server { location /only { proxy_pass http://sub; } }
+    server { return 301 https://other.test; location / { proxy_pass http://main; } }`;
+  const [mixed, exact, subpath, redirect] = sourceEntries([{name: "custom-proxy.conf", content}]);
+  assert.deepEqual(mixed.summaryTargets, ["http://main"]);
+  assert.deepEqual(mixed.targets, ["http://api", "http://main", "http://nested"]);
+  assert.deepEqual(exact.summaryTargets, ["unix:/app.sock"]);
+  assert.deepEqual(subpath.summaryTargets, []);
+  assert.deepEqual(redirect.summaryTargets, []);
+  const [stream] = sourceEntries([{name: "custom-stream.stream", content: "server { listen 9000; proxy_pass upstream; }"}]);
+  assert.deepEqual(stream.summaryTargets, ["upstream"]);
+});
+
 test("multi-server import, unsupported directives and ambiguous upstream URI", () => {
   const raw =
     "server {listen 19080;server_name test.local; location / { proxy_pass http://127.0.0.1:9000; proxy_read_timeout 5m; expires 3d; }}";
@@ -382,4 +442,53 @@ test("native units and equivalent imported fields retain the exact represented v
   }
   const loc = importBlocks("location /api { proxy_pass http://127.0.0.1:80; proxy_read_timeout 1m30s; }", "target").location;
   assert.equal(loc.settings.read_timeout_seconds,90);
+});
+
+test("a disabled custom site remains selectable and round trips without touching its neighbours", async () => {
+  const { matchSource, replaceSourceRange } = await import("../src/nginxConfig.ts");
+  const raw = 'server {\r\n listen 38452; # 测试入口\r\n server_name example.test; location / { proxy_pass http://nodes/path; }\r\n}';
+  const head = '# 说明\nupstream nodes { server 127.0.0.1:8000; }';
+  const tail = 'server { listen 38453; }\n';
+  const file = {name: "custom-test.conf", content: head + raw + tail, disabled_servers: [0]};
+  const entries = sourceEntries([file]);
+  assert.equal(entries.length, 2);
+  const [site, neighbour] = entries;
+  assert.equal(site.title, "example.test");
+  assert.equal(matchSource(site, "", "all", "disabled"), true);
+  assert.equal(matchSource(neighbour, "", "all", "disabled"), false);
+  assert.deepEqual(site.targets, ["http://nodes/path"]);
+  const block = sourceBlock(site);
+  assert.equal(block.raw, raw);
+  assert.equal(replaceSourceRange(block.source, block.raw).content, head + raw + tail);
+  assert.equal(sourceEntries([{...file, content: "# server { listen 1234; }\n"}]).length, 0);
+});
+
+test("whole-file source edits relocate the selected disabled site without selecting a sibling", () => {
+  const server = "server { listen 38452; server_name demo.invalid; }";
+  const content = "# 文件头\n" + server + "\nupstream pool { server 127.0.0.1:9000; }\n# 文件尾";
+  const [site] = sourceEntries([{name: "custom-demo.conf", content, disabled_servers: [0]}]);
+  const moved = locateEditedSite(site, "# 新增注释\n" + content);
+  assert.equal(moved.line, site.line + 1);
+  assert.equal(sourceBlock(moved).raw, server);
+  assert.equal(locateEditedSite(site, content.replace("demo.invalid", "new.invalid")).title, "new.invalid");
+  assert.throws(() => locateEditedSite(site, content.replace(server, "")), /唯一定位/);
+  assert.throws(() => locateEditedSite(site, "# 新增注释\n" + content + "\n" + server), /唯一定位/);
+  assert.deepEqual(sourceEntries([{name: site.file.name, content: "# " + server}]), []);
+});
+
+test("source form keeps bound listeners, cleartext HTTP/2 and the actual gateway parameters", () => {
+  const raw = 'server { listen 127.0.0.1:18080; listen [::1]:18080; http2 on; server_name qa.invalid; location / { fastcgi_param REQUEST_URI $request_uri; fastcgi_pass 127.0.0.1:9091; } }';
+  const rule = importBlocks(raw, "", 1, new Map(), true).rules[0];
+  assert.equal(rule.listen_ipv4, "127.0.0.1");
+  assert.equal(rule.listen_ipv6, "::1");
+  assert.equal(rule.cleartext_http2, true);
+  assert.deepEqual(rule.root_location.gateway_params.map(p => [p.name,p.value]), [["REQUEST_URI","$request_uri"]]);
+});
+
+test("changing one source field preserves unrelated bytes, directive order and comments", () => {
+  const file = {name:"custom-many.conf", content:"# prefix\nserver { listen 127.0.0.1:18080; # entry\n server_name before.test; location / { return 200 'ok'; } }\n# end\n"};
+  const {source} = sourceBlock(sourceEntries([file])[0]);
+  const baseline = 'server { listen 127.0.0.1:18080; server_name before.test; set $fnproxy_rule_id "abc123"; location "/" { return 200 "ok"; } }';
+  assert.equal(updateSourceBlock(source,baseline,baseline).content,file.content);
+  assert.equal(updateSourceBlock(source,baseline.replace("before.test","after.test"),baseline).content,file.content.replace("before.test","after.test"));
 });

@@ -70,6 +70,12 @@ export function importMode(fragment: ReturnType<typeof configFragment>, nodes: B
 export async function previewImport(text: string, target: string, state: State, defaultScope: Scope): Promise<Result> {
   const fragment = configFragment(text, parseConfig(text), defaultScope);
   const nodes = parseConfig(fragment.text);
+  // HTTP maps are checked against the current draft and extracted atomically
+  // when the source is saved. The generic settings importer can replace names.
+  if (fragment.scope === "http" && nodes.some(n => n.words[0] === "map" && n.children) &&
+      sourceImportMode(nodes, "http", true, fragment.wrapped) === "file") {
+    return { sourceForm: sourceImportPlan(fragment.text, nodes, "http", state.custom_configs ?? [], target, fragment.wrapped) };
+  }
   if (importMode(fragment, nodes)) {
     const saved = await findSavedForm(fragment.text, state, nodes);
     if (saved) return { form: saved };

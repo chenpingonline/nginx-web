@@ -148,7 +148,7 @@ export function sourceImportMode(nodes: Node[], scope: Scope, fallback = false, 
 export function sourceTargets(files: CustomConfig[]): SourceEntry[] {
   return files.filter(file => /^custom-[A-Za-z0-9][A-Za-z0-9._-]{0,71}\.conf$/.test(file.name)).flatMap(file => {
     const hasMetadata = file.content.includes("# nginx-web-form-v1 ");
-    return sourceEntries([file]).filter(entry => !entry.error && (!hasMetadata || formMetadataStart(file.content, entry.start) === undefined));
+    return sourceEntries([file]).filter(entry => !entry.error && !entry.disabled && (!hasMetadata || formMetadataStart(file.content, entry.start) === undefined));
   });
 }
 

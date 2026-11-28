@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,7 +36,7 @@ type customSite struct {
 func (c *customSiteCache) load(files []domain.CustomConfig) []customSite {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !slices.Equal(c.files, files) {
+	if !reflect.DeepEqual(c.files, files) {
 		var sites []customSite
 		for _, f := range files {
 			sites = append(sites, parseCustomSites(f)...)
@@ -100,7 +101,11 @@ func topologyPassTargets(nodes crossplane.Directives, targets map[string]bool) {
 	}
 }
 func parseCustomSites(f domain.CustomConfig) []customSite {
-	p, err := crossplane.Parse(f.Name, &crossplane.ParseOptions{SingleFile: true, SkipDirectiveContextCheck: true, SkipDirectiveArgsCheck: true, Open: func(string) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(f.Content)), nil }})
+	content, err := f.RuntimeContent()
+	if err != nil {
+		return nil
+	}
+	p, err := crossplane.Parse(f.Name, &crossplane.ParseOptions{SingleFile: true, SkipDirectiveContextCheck: true, SkipDirectiveArgsCheck: true, Open: func(string) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(content)), nil }})
 	if err != nil || len(p.Config) != 1 || len(p.Errors) != 0 {
 		return nil
 	}

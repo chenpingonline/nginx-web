@@ -60,6 +60,7 @@ func (s *AppService) appliedState(state State) (State, bool) {
 	data, err := os.ReadFile(s.paths.AppliedState())
 	var applied State
 	if err == nil && json.Unmarshal(data, &applied) == nil && applied.LastAppliedAt != nil {
+		domain.UpgradeCustomSiteState(&applied)
 		// A conflicting snapshot is evidence of a different activation (for example
 		// an interrupted metadata write). An older history entry cannot override it.
 		if state.LastAppliedAt == nil || !applied.LastAppliedAt.Equal(*state.LastAppliedAt) {

@@ -34,6 +34,11 @@ func (src ImportSource) removeBlock(state *State) error {
 		if strings.TrimSpace(rest) == "" {
 			state.CustomConfigs = append(state.CustomConfigs[:i], state.CustomConfigs[i+1:]...)
 		} else {
+			disabled, err := file.SitesAfterRemoval(src.Start, src.End)
+			if err != nil {
+				return err
+			}
+			state.CustomConfigs[i].DisabledServers = disabled
 			state.CustomConfigs[i].Content = rest
 		}
 		return nil
@@ -111,10 +116,10 @@ func (s *AppService) importConfig(input ConfigImport, save bool, normalized *dom
 		}
 		now := time.Now().UTC()
 		if len(input.Pools) > 0 {
-			if input.Source != nil || input.Location != nil || len(input.Rules)+len(input.Streams) == 0 || len(input.Pools) > 100 {
+			if (save && input.Source != nil) || input.Location != nil || len(input.Rules)+len(input.Streams) == 0 || len(input.Pools) > 100 {
 				return errors.New("转发服务组须与站点一起导入，每次最多 100 个服务组")
 			}
-			if !state.Settings.MenuEnabled("upstreams") || (!stream && !state.Settings.MenuEnabled("rules")) {
+			if (input.Source == nil && !state.Settings.MenuEnabled("upstreams")) || (!stream && !state.Settings.MenuEnabled("rules")) {
 				return errors.New("请先启用代理和转发服务组")
 			}
 			for _, pool := range input.Pools {
@@ -194,18 +199,23 @@ func (s *AppService) importConfig(input ConfigImport, save bool, normalized *dom
 		if err := domain.ValidateState(*state); err != nil {
 			return err
 		}
-		if err := pathsecurity.ValidateState(*state); err != nil {
-			return err
+		if normalized == nil {
+			if err := pathsecurity.ValidateState(*state); err != nil {
+				return err
+			}
 		}
 		if normalized != nil {
 			*normalized = state.Rules[len(state.Rules)-1]
 		}
-		for _, pool := range input.Pools {
-			content, err := s.nginx.FormConfig(*state, "upstreams", pool.ID)
-			if err != nil {
-				return err
+		// Source previews render only the site. Existing upstream declarations stay in their files.
+		if input.Source == nil {
+			for _, pool := range input.Pools {
+				content, err := s.nginx.FormConfig(*state, "upstreams", pool.ID)
+				if err != nil {
+					return err
+				}
+				output = append(output, content)
 			}
-			output = append(output, content)
 		}
 		for _, id := range ids {
 			content, err := s.nginx.RuleConfig(*state, id, stream)

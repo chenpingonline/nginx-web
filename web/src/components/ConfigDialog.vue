@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { configBody, formPrefix, type ConfigForm } from "../configForm";
 import { ConfigLineError, parseConfig } from "../nginxConfig";
 import { request, jsonBody, errorMessage } from "../api";
-import type { ProxyRule } from "../types";
+import type { MapImportResult, ProxyRule } from "../types";
 import { configFragment, externalPool, importMode, previewImport, type ImportDraft, type SourceFormPlan } from "../configImport";
 import { sourceTargets, targetKey } from "../sourceImport";
 import SourceParameterDialog from "./SourceParameterDialog.vue";
@@ -19,7 +19,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   close: [];
-  saved: [];
+  saved: [result?: MapImportResult];
   raw: [source: string, stream: boolean, line?: number];
   copy: [value: string, label: string];
 }>();
@@ -56,6 +56,8 @@ const sourceMode = computed(() => {
   const f = fragment.value;
   return importMode(f, f.wrapped ? parseConfig(f.text) : blocks.value);
 });
+const httpMapImport = computed(() => fragment.value.scope === "http" &&
+  (fragment.value.wrapped ? parseConfig(fragment.value.text) : blocks.value).some(n => n.words[0] === "map" && n.children));
 const singlePool = computed(() => blocks.value.length === 1 && externalPool(blocks.value[0]));
 const sites = computed(() => sourceMode.value === "server-fragment" ? sourceTargets(props.state.custom_configs ?? []) : []);
 const needsSite = computed(() => sourceMode.value === "server-fragment");
@@ -235,7 +237,7 @@ async function run(save: boolean) {
         :disabled="working || !source.trim()"
         @click="keepRaw(errorLine)"
       >
-        保留为自定义配置
+        {{ httpMapImport ? "编辑原文后导入" : "保留为自定义配置" }}
       </button>
       <button
         class="button primary"
@@ -253,7 +255,7 @@ async function run(save: boolean) {
     </footer>
   </dialog>
   <SourceParameterDialog v-if="sourceForm" :entry="sourceForm.entry" :create="!sourceForm.baseFile" :base-file="sourceForm.baseFile"
-    @close="sourceForm = undefined" @saved="emit('saved')" />
+    @close="sourceForm = undefined" @saved="(_apply, result) => emit('saved', result)" />
   <SourceParameterDialog v-if="editingParameters" local
     :entry="{file: {name: fragment.scope === 'stream' ? 'custom-import.stream' : 'custom-import.conf', content: source}, title: '导入配置'}"
     @close="editingParameters = false" @edited="acceptParameters" />

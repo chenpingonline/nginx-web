@@ -274,16 +274,28 @@ func (a *API) handleAPI(w http.ResponseWriter, r *http.Request, apiPath string) 
 		writeResult(w, http.StatusCreated, profile, err)
 	case strings.HasPrefix(apiPath, "/api/auth-profiles/"):
 		a.handleAuthProfile(w, r, strings.TrimPrefix(apiPath, "/api/auth-profiles/"))
-	case apiPath == "/api/custom-configs" && r.Method == http.MethodPost:
+	case (apiPath == "/api/custom-configs" || apiPath == "/api/custom-configs/map-import-preview") && r.Method == http.MethodPost:
 		var input domain.CustomConfig
-		if !decodeJSON(w, r, &input) {
+		if !decodeJSONLimit(w, r, &input, 6*1024*1024) {
 			return
 		}
-		config, err := a.service.SaveCustomConfig("", input)
-		writeResult(w, http.StatusCreated, config, err)
+		save := apiPath == "/api/custom-configs"
+		config, err := a.service.ImportCustomFile(input, save)
+		status := http.StatusOK
+		if save {
+			status = http.StatusCreated
+		}
+		writeResult(w, status, config, err)
 	case strings.HasPrefix(apiPath, "/api/custom-configs/"):
 		name := strings.TrimPrefix(apiPath, "/api/custom-configs/")
-		if file, found := strings.CutSuffix(name, "/name-warnings"); found && r.Method == http.MethodPost {
+		if file, found := strings.CutSuffix(name, "/map-migration"); found && r.Method == http.MethodPost {
+			var input appservice.MapSelection
+			if !decodeJSONLimit(w, r, &input, 6*1024*1024) {
+				return
+			}
+			result, err := a.service.MigrateCustomMap(file, input)
+			writeResult(w, http.StatusOK, result, err)
+		} else if file, found := strings.CutSuffix(name, "/name-warnings"); found && r.Method == http.MethodPost {
 			var input struct {
 				Line            int    `json:"line"`
 				Occurrence      int    `json:"occurrence"`
@@ -580,6 +592,20 @@ func (a *API) handleAPI(w http.ResponseWriter, r *http.Request, apiPath string) 
 		}
 		form, err := a.service.ReadForm(input.Content)
 		writeResult(w, http.StatusOK, form, err)
+	case apiPath == "/api/config-import/source-block/enabled" && r.Method == http.MethodPost:
+		var input struct {
+			Source  appservice.ImportSource `json:"source"`
+			Enabled *bool                   `json:"enabled"`
+		}
+		if !decodeJSON(w, r, &input) {
+			return
+		}
+		if input.Enabled == nil {
+			writeAPIError(w, http.StatusBadRequest, "必须指定 enabled")
+			return
+		}
+		result, err := a.service.ToggleSourceBlock(input.Source, *input.Enabled)
+		writeResult(w, http.StatusOK, result, err)
 	case apiPath == "/api/config-import/source-block" && r.Method == http.MethodDelete:
 		var src appservice.ImportSource
 		if !decodeJSON(w, r, &src) {

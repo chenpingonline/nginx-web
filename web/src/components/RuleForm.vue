@@ -102,6 +102,14 @@ const form = reactive<ProxyRuleInput>({
   locations: [],
 });
 const bodySizeText = ref("0");
+const customListenAddress = ref(false);
+function toggleCustomListenAddress(event: Event) {
+  customListenAddress.value = (event.target as HTMLInputElement).checked;
+  if (!customListenAddress.value) {
+    form.listen_ipv4 = undefined;
+    form.listen_ipv6 = undefined;
+  }
+}
 let initialSourceValues = "";
 function sourceValues() { return JSON.stringify([form, bodySizeText.value]); }
 defineExpose({ hasEdits: () => props.sourceFile && sourceValues() !== initialSourceValues });
@@ -124,6 +132,7 @@ const activePaths = computed(() => [
 const hasHTTPProxy = computed(() => activePaths.value.some(path => path.backend_type === "proxy"));
 const hasHTTPSProxy = computed(() => activePaths.value.some(path => path.backend_type === "proxy" && path.upstream_scheme === "https"));
 function locationSummary(settings: LocationSettings) {
+  if (settings.backend_type === "access") return "访问控制";
   if (settings.backend_type === "static") return `静态文件 → ${settings.static_path || "未选择目录"}`;
   if (settings.backend_type === "return") return `返回 ${settings.return_code} → ${settings.return_target || "未填写内容"}`;
   if (settings.backend_type === "status") return "连接状态";
@@ -226,6 +235,12 @@ watch(
         root_location: defaultLocation(),
         locations: [],
       },
+    );
+    form.listen_ipv4 = rule?.listen_ipv4;
+    form.listen_ipv6 = rule?.listen_ipv6;
+    customListenAddress.value = Boolean(
+      (form.listen_ipv4 && form.listen_ipv4 !== "0.0.0.0") ||
+      (form.listen_ipv6 && form.listen_ipv6 !== "::"),
     );
     form.comments = rule?.comments;
     form.inherit_nginx_body_size = rule?.inherit_nginx_body_size;
@@ -407,7 +422,27 @@ async function addLocation() {
       <span>监听设置</span><small>定义访问域名、监听端口与协议</small>
     </div>
     <section class="rule-settings-panel" aria-label="监听设置">
-    <div class="field full section-content"><label class="field-label-with-help">监听类型<HelpHint text="IPv6 入口可以转发到 IPv4 后端；需放行对应端口。" /></label><ListenTypePicker v-model="form.listen_type" :disabled="inherits('listen_type')" /></div>
+    <div class="field full section-content">
+      <label class="field-label-with-help">监听类型<HelpHint text="IPv6 入口可以转发到 IPv4 后端；需放行对应端口。" /></label>
+      <div class="listen-controls">
+        <ListenTypePicker v-model="form.listen_type" :disabled="inherits('listen_type')" />
+        <div v-if="sourceFile" class="checkbox-row">
+          <input id="custom-listen-address" type="checkbox" :checked="customListenAddress" @change="toggleCustomListenAddress" />
+          <label for="custom-listen-address">自定义监听地址</label>
+        </div>
+      </div>
+    </div>
+    <template v-if="sourceFile && customListenAddress">
+      <div v-if="form.listen_type !== 'ipv6'" class="field section-content listen-address-field">
+        <label for="source-ipv4">IPv4 监听地址</label>
+        <input id="source-ipv4" v-model.trim="form.listen_ipv4" class="input" placeholder="0.0.0.0" />
+      </div>
+      <div v-if="form.listen_type !== 'ipv4'" class="field section-content listen-address-field">
+        <label for="source-ipv6">IPv6 监听地址</label>
+        <input id="source-ipv6" v-model.trim="form.listen_ipv6" class="input" placeholder="::" />
+      </div>
+    </template>
+    <div v-if="form.default_type" class="field section-content"><label for="source-default-type">默认内容类型</label><input id="source-default-type" v-model="form.default_type" class="input" /></div>
     <div class="field full section-content entry-domain-field">
       <label for="rule-domains">域名 / IP</label
       ><NginxListInput
@@ -465,6 +500,7 @@ async function addLocation() {
         </option></AppSelect
       >
     </div>
+    <div v-if="!form.tls && sourceFile" class="field section-content section-right"><label for="source-h2c">明文 HTTP/2</label><input id="source-h2c" v-model="form.cleartext_http2" type="checkbox" /></div>
     <div v-if="form.tls" class="field section-content section-right">
       <label>HTTP/2</label
       ><label class="checkbox-row"
@@ -706,6 +742,16 @@ async function addLocation() {
 
 <style scoped>
 #rule-domains { max-width: none; }
+.listen-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 24px; }
+.listen-address-field > label { justify-content: flex-end; }
+@media (max-width: 760px) {
+  .rule-modal #proxy-rule-form .rule-settings-panel > .field.listen-address-field {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    column-gap: 8px;
+  }
+}
 
 .target-service-fields { column-gap: 28px; }
 .rule-modal .rule-form-grid .rule-settings-panel[aria-label="反向代理设置"] > .field .input { width: 100%; }

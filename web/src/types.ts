@@ -122,6 +122,11 @@ export interface HeaderSetting {
   always: boolean;
 }
 export interface LocationSettings {
+  gateway_params?: HeaderSetting[];
+  default_type?: string;
+  limit_req_zone?: string;
+  limit_req_status?: number;
+  conditional_return?: {variable:string; equals:string; code:number; text:string};
   inherit_proxy_defaults?: boolean;
   connect_timeout_seconds?: number;
   read_timeout_seconds?: number;
@@ -136,7 +141,7 @@ export interface LocationSettings {
     | "uwsgi"
     | "scgi"
     | "memcached"
-    | "status";
+    | "status" | "access";
   upstream_path?: string;
   proxy_ssl_server_name?: boolean;
   proxy_buffering?: boolean;
@@ -205,6 +210,10 @@ export interface ProxyRuleInput {
   comments?: ConfigComment[];
   inherit_nginx_body_size?: boolean;
   listen_type?: ListenType;
+  listen_ipv4?: string;
+  listen_ipv6?: string;
+  default_type?: string;
+  cleartext_http2?: boolean;
   group_id?: string;
   inherit_fields?: GroupField[];
   name: string;
@@ -367,9 +376,11 @@ export interface State {
   last_applied_at?: string;
   last_apply_message?: string;
   last_apply_error?: string;
+  restore_warning?: string;
   updated_at: string;
 }
-export interface CustomConfig { name: string; content: string }
+export interface MapImportResult extends CustomConfig { moved?: string[]; warnings?: string[]; no_file?: boolean }
+export interface CustomConfig { name: string; content: string; disabled_servers?: number[] }
 export interface Revision {
   id: string;
   created_at: string;
@@ -401,6 +412,7 @@ export interface Overview {
   last_applied_at?: string;
   last_apply_message?: string;
   last_apply_error?: string;
+  install_recovery_warning?: string;
 }
 
 export interface MetricCounts {

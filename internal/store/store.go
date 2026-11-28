@@ -34,6 +34,7 @@ func New(path string) (*Store, error) {
 	if err := json.Unmarshal(data, &store.state); err != nil {
 		return nil, err
 	}
+	upgraded := domain.UpgradeCustomSiteState(&store.state)
 	if store.state.SchemaVersion == 0 {
 		store.state.SchemaVersion = domain.SchemaVersion
 	}
@@ -52,6 +53,9 @@ func New(path string) (*Store, error) {
 				return nil, err
 			}
 		}
+		upgraded = true
+	}
+	if upgraded {
 		if err := store.persistLocked(store.state); err != nil {
 			return nil, err
 		}

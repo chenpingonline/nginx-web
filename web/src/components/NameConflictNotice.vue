@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { PhWarning } from "@phosphor-icons/vue";
 import { errorMessage, jsonBody, request } from "../api";
-import { parseConfig, type SourceEntry } from "../nginxConfig";
+import { sourceEntries, type SourceEntry } from "../nginxConfig";
 
 const props = defineProps<{block?: SourceEntry; ruleId?: string}>();
 const messages = ref<string[]>([]);
@@ -16,8 +16,7 @@ onMounted(async () => {
   try {
     if (props.block) {
       const {file, line, start} = props.block;
-      const occurrence = parseConfig(file.content).filter(node =>
-        node.words[0] === "server" && node.line === line && node.start <= start).length;
+      const occurrence = sourceEntries([file]).filter(site => !site.disabled && site.line === line && site.start <= start).length;
       messages.value = await request<string[]>("/custom-configs/" + encodeURIComponent(file.name) + "/name-warnings", {
         method: "POST", body: jsonBody({line, occurrence, expected_content: file.content}),
       });

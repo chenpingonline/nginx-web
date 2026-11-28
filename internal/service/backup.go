@@ -69,6 +69,7 @@ func (s *AppService) ExportBackup() (Backup, error) {
 func (s *AppService) RestoreBackup(backup Backup) (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	domain.UpgradeCustomSiteState(&backup.State)
 	if backup.Format != "nginx-web-backup" || backup.Version != 1 || backup.State.SchemaVersion != domain.SchemaVersion {
 		return State{}, errors.New("不支持的备份格式或配置版本")
 	}
@@ -77,8 +78,11 @@ func (s *AppService) RestoreBackup(backup Backup) (State, error) {
 	if err := domain.ValidateState(next); err != nil {
 		return State{}, err
 	}
+	// A backup may refer to directories which do not exist on this host yet.
+	// Preserve the draft and warn; Apply still verifies every path and permission.
+	restoreWarning := ""
 	if err := pathsecurity.ValidateState(next); err != nil {
-		return State{}, err
+		restoreWarning = err.Error()
 	}
 	if len(backup.Certificates) != len(next.Certificates) {
 		return State{}, errors.New("备份证书文件不完整")
@@ -188,6 +192,8 @@ func (s *AppService) RestoreBackup(backup Backup) (State, error) {
 		state.RuleGroups = next.RuleGroups
 		state.Rules = next.Rules
 		state.StreamRules = next.StreamRules
+		state.AuthProfiles = next.AuthProfiles
+		state.CustomConfigs = next.CustomConfigs
 		state.GatewayRoutes = next.GatewayRoutes
 		state.UpstreamPools = next.UpstreamPools
 		state.RateLimitPolicies = next.RateLimitPolicies
@@ -196,6 +202,7 @@ func (s *AppService) RestoreBackup(backup Backup) (State, error) {
 		state.Dirty = true
 		state.DraftRevisionID = ""
 		state.LastApplyError = ""
+		state.RestoreWarning = restoreWarning
 		state.LastApplyMessage = "备份已恢复为草稿，尚未应用"
 		return nil
 	})

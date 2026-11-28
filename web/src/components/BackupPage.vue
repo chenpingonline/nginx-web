@@ -6,7 +6,7 @@ export interface BackupFile {
   format: "nginx-web-backup"; version: number; app_version: string; created_at: string;
   state: State; certificate_files: { id: string; certificate: string; private_key: string }[];
 }
-defineProps<{ state: State; busy: boolean }>();
+defineProps<{ state: State; busy: boolean; installRecoveryWarning?: string }>();
 const emit = defineEmits<{ download: []; restore: [backup: BackupFile]; apply: [] }>();
 const fileInput = ref<HTMLInputElement>();
 const selected = ref<BackupFile | null>(null), filename = ref(""), error = ref("");
@@ -68,7 +68,8 @@ function date(value: string) {
         <p class="backup-note">恢复会替换当前已保存的设置和代理配置，并在配置历史中保留恢复前的配置。现有证书与 ACME 任务保留；迁移到新设备后，请重新配置自动续期。</p>
       </div>
     </article>
-    <div v-if="state.dirty" class="card backup-pending"><span>有待应用的配置，请确认恢复内容后再应用。</span><button type="button" class="button primary" :disabled="busy" @click="emit('apply')">应用草稿</button></div>
+    <p v-if="state.restore_warning" class="notice warning" role="alert">草稿已保留。导入时发现以下问题，请在应用前检查：{{ state.restore_warning }}</p>
+    <div v-if="state.dirty || installRecoveryWarning" class="card backup-pending"><span>{{ installRecoveryWarning ? "配置已保留，Nginx 未启动。请修复后手动应用。" : "有待应用的配置，请确认恢复内容后再应用。" }}</span><button type="button" class="button primary" :disabled="busy" @click="emit('apply')">应用草稿</button></div>
   </div>
 </template>
 

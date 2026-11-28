@@ -5,17 +5,22 @@ import { PhCopySimple, PhSignIn } from "@phosphor-icons/vue";
 import { minListenPort } from "../permissionMode";
 import AppSelect from "./AppSelect.vue";
 import { computed, reactive, ref, toRaw, watch } from "vue";
-import type { Page, Settings } from "../types";
+import { customMapDefinitions } from "../nginxConfig";
+import type { CustomConfig, Page, Settings } from "../types";
 const appVersion = __APP_VERSION__;
 const clientCAPlaceholder = __CONTAINER__ ? "/mnt/auth/client-ca.pem" : __STANDALONE__ ? "/srv/auth/client-ca.pem" : "/vol1/.../client-ca.pem";
 const props = defineProps<{
   settings: Settings;
+  customConfigs: CustomConfig[];
+  canEditSources: boolean;
   menus: { id: Page; label: string }[];
   busy: boolean;
   dirty: boolean;
 }>();
 const emit = defineEmits<{
   importConfig: [];
+  editSource: [file: CustomConfig, line: number];
+  migrateMap: [file: CustomConfig, start: number, variable: string, line: number];
   exportConfig: [id: string, name: string];
 
   save: [value: Settings];
@@ -28,7 +33,20 @@ function restore(value: Settings) {
   delete form.hidden_menus;
   Object.assign(form, structuredClone(toRaw(value)));
 }
-watch(() => props.settings, restore, { immediate: true, deep: true });
+watch(() => props.settings, (next, previous) => {
+  if (comparableSettings(previous) === comparableSettings(next)) return;
+  // A source migration adds maps while this form may contain other local edits.
+  const before = previous.routing.maps.length;
+  const base = {...next, routing: {...next.routing, maps: next.routing.maps.slice(0, before)}};
+  if (comparableSettings(previous) === comparableSettings(base) && next.routing.maps.length > before) {
+    const localNames = new Set(form.routing.maps.map(m => m.variable.toLowerCase()));
+    const added = toRaw(next.routing.maps).slice(before).filter(m => !localNames.has(m.variable.toLowerCase()));
+    form.routing.maps.push(...structuredClone(added));
+  } else {
+    restore(next);
+  }
+});
+const fileMaps = computed(() => customMapDefinitions(props.customConfigs));
 defineExpose({ restore });
 const tabs = ["常用设置", "客户端真实 IP", "压缩", "动态路由变量", "Worker 与文件资源", "TLS 与日志", "菜单设置"] as const;
 const activeTab = ref<typeof tabs[number]>("常用设置");
@@ -173,7 +191,28 @@ function addSplit() {
     </section>
     <section v-if="activeTab === '动态路由变量'">
       <div class="card-body settings-stack">
-        <details class="advanced-box"><summary>Map（{{ form.routing.maps.length }}）</summary><div class="form-grid compact-grid">
+        <details class="advanced-box"><summary>Map（{{ form.routing.maps.length + fileMaps.maps.length }}）</summary>
+          <ul v-if="fileMaps.maps.length || fileMaps.unreadable.length" class="source-map-list" aria-label="自定义配置中的 Map">
+            <li v-for="item in fileMaps.maps" :key="item.file.name + ':' + item.start">
+              <div><strong>{{ item.variable }}</strong> ← {{ item.source }}
+                <span>{{ item.scope }} · {{ item.file.name }} · 第 {{ item.line }} 行</span>
+              </div>
+              <div v-if="canEditSources" class="map-actions">
+                <button v-if="item.file.name.endsWith('.conf')" type="button" class="button secondary small"
+                  :disabled="busy"
+                  @click="emit('migrateMap', item.file, item.start, item.variable, item.line)">迁移到全局设置</button>
+                <button type="button" class="button ghost small" :disabled="busy"
+                :aria-label="'编辑源文件 ' + item.file.name + ' 中的 ' + item.variable"
+                @click="emit('editSource', item.file, item.line)">编辑源文件</button>
+              </div>
+            </li>
+            <li v-for="file in fileMaps.unreadable" :key="file.name">
+              <div>{{ file.name }} · 无法解析，未列出此文件中的 Map</div>
+              <button v-if="canEditSources" type="button" class="button ghost small" :disabled="busy"
+                @click="emit('editSource', file, 1)">编辑源文件</button>
+            </li>
+          </ul>
+          <div class="form-grid compact-grid">
           <div v-for="(item, index) in form.routing.maps" :key="`map-${index}`" class="routing-editor full">
             <input v-model.trim="item.name" class="input" placeholder="名称" /><input v-model.trim="item.source" class="input" placeholder="$host" /><input v-model.trim="item.variable" class="input" placeholder="$backend" /><input v-model="item.default" class="input" placeholder="默认值" />
             <label class="checkbox-row"><input v-model="item.hostnames" type="checkbox" /><span>域名匹配</span></label><button type="button" class="button danger compact" @click="form.routing.maps.splice(index, 1)">删除</button>
@@ -394,6 +433,11 @@ function addSplit() {
 
 <style scoped>
 .settings-card { min-width: 0; }
+.source-map-list { margin: 0; padding: 0 12px; list-style: none; }
+.source-map-list li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 16px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.source-map-list li > div { min-width: 0; overflow-wrap: anywhere; }
+.map-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.source-map-list span { display: block; color: var(--text-muted); }
 .settings-tabs { justify-content: flex-start; padding-inline: 16px; border-radius: var(--radius) var(--radius) 0 0; }
 .config-tools { display: flex; flex: none; gap: 2px; padding-inline: 8px; border-inline-start: 1px solid var(--line); }
 .config-tools button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 32px; height: 32px; padding: 0 7px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font: inherit; font-size: 13px; white-space: nowrap; cursor: pointer; }

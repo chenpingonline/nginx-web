@@ -97,6 +97,17 @@ func ValidateState(state domain.State) error {
 			return fmt.Errorf("规则 %q 的根 Location: %w", rule.Name, err)
 		}
 		for _, location := range rule.Locations {
+			if location.Match == "exact" && location.Settings.BackendType == "static" && location.Settings.StaticAlias && !location.Settings.DAV.Enabled {
+				// An exact alias may point directly at a file.
+				if err := v.validateFile(location.Settings.StaticPath); err == nil {
+					settings := location.Settings
+					settings.BackendType = ""
+					if err := v.validateLocation(settings); err != nil {
+						return err
+					}
+					continue
+				}
+			}
 			if err := v.validateLocation(location.Settings); err != nil {
 				return fmt.Errorf("规则 %q 的 Location %q: %w", rule.Name, location.Name, err)
 			}

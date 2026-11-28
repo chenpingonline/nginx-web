@@ -28,6 +28,14 @@ type Paths = platform.Paths
 type State = domain.State
 type NginxStatus = domain.NginxStatus
 type ApplyResult = domain.ApplyResult
+
+// ConfigurationBlockedError identifies a candidate that cannot be validated.
+// It is not a disk, application binary, or data-loading failure.
+type ConfigurationBlockedError struct{ Err error }
+
+func (e *ConfigurationBlockedError) Error() string { return e.Err.Error() }
+func (e *ConfigurationBlockedError) Unwrap() error { return e.Err }
+
 type ProxyRule = domain.ProxyRule
 type CertificateMeta = domain.CertificateMeta
 type Settings = domain.Settings
@@ -254,7 +262,7 @@ func (m *Manager) checkCandidate(state State, inspect func(output, master, confD
 		return "", err
 	}
 	if err := pathsecurity.ValidateState(state); err != nil {
-		return "", err
+		return "", &ConfigurationBlockedError{Err: err}
 	}
 	if err := m.paths.Ensure(); err != nil {
 		return "", err
@@ -289,7 +297,12 @@ func (m *Manager) checkCandidate(state State, inspect func(output, master, confD
 	}
 	output, err := m.testConfigUnlocked(candidateMasterPath)
 	if err != nil {
-		return "", fmt.Errorf("候选配置校验失败: %w\n%s", err, output)
+		failure := fmt.Errorf("候选配置校验失败: %w\n%s", err, output)
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() > 0 {
+			return "", &ConfigurationBlockedError{Err: failure}
+		}
+		return "", failure
 	}
 	if inspect != nil {
 		inspect(output, candidateMasterPath, candidateConfD)
@@ -676,7 +689,11 @@ func (m *Manager) render(state State, confDPath string) (string, map[string]stri
 		if _, exists := files[config.Name]; exists {
 			return "", nil, fmt.Errorf("自定义配置文件与系统生成文件重名: %s", config.Name)
 		}
-		files[config.Name] = config.Content
+		content, err := config.RuntimeContent()
+		if err != nil {
+			return "", nil, err
+		}
+		files[config.Name] = content
 	}
 
 	workerProcesses := "auto"
@@ -1065,18 +1082,26 @@ func renderRealIP(settings domain.RealIPSettings) string {
 	return strings.Join(lines, "\n")
 }
 
+// RenderHTTPMap is shared by configuration generation and lossless import checks.
+func RenderHTTPMap(item domain.MapDefinition) string {
+	var builder strings.Builder
+	fmt.Fprintf(&builder, "map %s %s {\n", item.Source, item.Variable)
+	if item.Hostnames {
+		builder.WriteString("    hostnames;\n")
+	}
+	fmt.Fprintf(&builder, "    default %s;\n", nginxDirectiveQuote(item.Default))
+	for _, entry := range item.Entries {
+		fmt.Fprintf(&builder, "    %s %s;\n", nginxDirectiveQuote(entry.Key), nginxDirectiveQuote(entry.Value))
+	}
+	builder.WriteString("}\n")
+	return builder.String()
+}
+
 func renderHTTPPrelude(state State, cacheRoot string) string {
 	var builder strings.Builder
 	for _, item := range state.Settings.Routing.Maps {
-		fmt.Fprintf(&builder, "map %s %s {\n", item.Source, item.Variable)
-		if item.Hostnames {
-			builder.WriteString("    hostnames;\n")
-		}
-		fmt.Fprintf(&builder, "    default %s;\n", nginxDirectiveQuote(item.Default))
-		for _, entry := range item.Entries {
-			fmt.Fprintf(&builder, "    %s %s;\n", nginxDirectiveQuote(entry.Key), nginxDirectiveQuote(entry.Value))
-		}
-		builder.WriteString("}\n\n")
+		builder.WriteString(RenderHTTPMap(item))
+		builder.WriteByte('\n')
 	}
 	for _, item := range state.Settings.Routing.Geos {
 		source := ""
@@ -1178,8 +1203,24 @@ func (m *Manager) renderRuleServer(rule ProxyRule, certs map[string]CertificateM
 	if catchAll {
 		listenSuffix += " default_server"
 	}
-	writeHTTPListeners(&builder, rule.ListenType, rule.ListenPort, listenSuffix)
-	if rule.TLS && rule.HTTP2 {
+	for _, family := range domain.ListenFamilies(rule.ListenType) {
+		host := rule.ListenIPv4
+		if family == "ipv6" {
+			host = rule.ListenIPv6
+			if host == "" {
+				host = "::"
+			}
+			host = "[" + host + "]"
+		}
+		if host != "" {
+			host += ":"
+		}
+		fmt.Fprintf(&builder, "    listen %s%d%s;\n", host, rule.ListenPort, listenSuffix)
+	}
+	if rule.DefaultType != "" {
+		fmt.Fprintf(&builder, "    default_type %s;\n", rule.DefaultType)
+	}
+	if (rule.TLS && rule.HTTP2) || (!rule.TLS && rule.CleartextHTTP2) {
 		builder.WriteString("    http2 on;\n")
 	}
 	serverNames := rule.Domains
@@ -1280,6 +1321,18 @@ func (m *Manager) renderHTTPLocation(builder *strings.Builder, rule ProxyRule, p
 		} else {
 			builder.WriteString("        error_page 418 = @fnproxy_inspect;\n        if ($fnproxy_waf_checked = 0) { return 418; }\n")
 		}
+	}
+	if settings.DefaultType != "" {
+		fmt.Fprintf(builder, "        default_type %s;\n", settings.DefaultType)
+	}
+	if c := settings.ConditionalReturn; c != nil {
+		fmt.Fprintf(builder, "        if (%s = %s) { return %d %s; }\n", c.Variable, c.Equals, c.Code, nginxDirectiveQuote(c.Text))
+	}
+	if settings.LimitReqZone != "" {
+		fmt.Fprintf(builder, "        limit_req zone=%s;\n", settings.LimitReqZone)
+	}
+	if settings.LimitReqStatus != 0 {
+		fmt.Fprintf(builder, "        limit_req_status %d;\n", settings.LimitReqStatus)
 	}
 	for _, rewrite := range settings.Rewrites {
 		fmt.Fprintf(builder, "        rewrite %s %s %s;\n", nginxDirectiveQuote(rewrite.Pattern), nginxDirectiveQuote(rewrite.Replacement), rewrite.Flag)
@@ -1393,6 +1446,10 @@ func (m *Manager) renderHTTPLocation(builder *strings.Builder, rule ProxyRule, p
 		fmt.Fprintf(builder, "        grpc_pass %s;\n", renderHTTPBackend(pools, settings, grpcScheme))
 	case "fastcgi":
 		fmt.Fprintf(builder, "        fastcgi_pass %s;\n", renderHTTPBackend(pools, settings, ""))
+		if settings.GatewayParams != nil {
+			writeGatewayParams(builder, settings.BackendType, *settings.GatewayParams)
+			break
+		}
 		builder.WriteString("        fastcgi_param QUERY_STRING $query_string;\n")
 		builder.WriteString("        fastcgi_param REQUEST_METHOD $request_method;\n")
 		builder.WriteString("        fastcgi_param CONTENT_TYPE $content_type;\n")
@@ -1404,6 +1461,10 @@ func (m *Manager) renderHTTPLocation(builder *strings.Builder, rule ProxyRule, p
 		builder.WriteString("        fastcgi_param SERVER_NAME $server_name;\n")
 	case "uwsgi":
 		fmt.Fprintf(builder, "        uwsgi_pass %s;\n", renderHTTPBackend(pools, settings, ""))
+		if settings.GatewayParams != nil {
+			writeGatewayParams(builder, settings.BackendType, *settings.GatewayParams)
+			break
+		}
 		builder.WriteString("        uwsgi_param QUERY_STRING $query_string;\n")
 		builder.WriteString("        uwsgi_param REQUEST_METHOD $request_method;\n")
 		builder.WriteString("        uwsgi_param CONTENT_TYPE $content_type;\n")
@@ -1414,6 +1475,10 @@ func (m *Manager) renderHTTPLocation(builder *strings.Builder, rule ProxyRule, p
 		builder.WriteString("        uwsgi_param SERVER_NAME $server_name;\n")
 	case "scgi":
 		fmt.Fprintf(builder, "        scgi_pass %s;\n", renderHTTPBackend(pools, settings, ""))
+		if settings.GatewayParams != nil {
+			writeGatewayParams(builder, settings.BackendType, *settings.GatewayParams)
+			break
+		}
 		builder.WriteString("        scgi_param CONTENT_LENGTH $content_length;\n")
 		builder.WriteString("        scgi_param SCGI 1;\n")
 		builder.WriteString("        scgi_param REQUEST_METHOD $request_method;\n")
@@ -1424,6 +1489,7 @@ func (m *Manager) renderHTTPLocation(builder *strings.Builder, rule ProxyRule, p
 	case "memcached":
 		builder.WriteString("        set $memcached_key $uri;\n")
 		fmt.Fprintf(builder, "        memcached_pass %s;\n", renderHTTPBackend(pools, settings, ""))
+	case "access": // Access directives above use the inherited content handler.
 	case "status":
 		builder.WriteString("        stub_status;\n")
 	default:
@@ -1621,8 +1687,14 @@ func nginxArguments(values []string) string {
 	return strings.Join(args, " ")
 }
 
+func writeGatewayParams(b *strings.Builder, protocol string, params []domain.HeaderSetting) {
+	for _, p := range params {
+		fmt.Fprintf(b, "        %s_param %s %s;\n", protocol, p.Name, nginxDirectiveQuote(p.Value))
+	}
+}
+
 func nginxDirectiveQuote(value string) string {
-	replacer := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	replacer := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\t", `\t`)
 	return `"` + replacer.Replace(value) + `"`
 }
 

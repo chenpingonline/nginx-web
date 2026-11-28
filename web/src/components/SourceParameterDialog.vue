@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import { editParameters, parameterGroups, sourceBlock, replaceSourceRange, type SourceEntry } from "../nginxConfig";
+import { computed, onMounted, ref, shallowRef } from "vue";
+import { parseConfig, editParameters, parameterGroups, locateEditedSite, sourceBlock, replaceSourceRange, type SourceEntry } from "../nginxConfig";
 import { errorMessage, jsonBody, request } from "../api";
 
 import { validateSourceConditions } from "../sourceCondition";
@@ -8,26 +8,31 @@ import NameConflictNotice from "./NameConflictNotice.vue";
 import ConfigTextEditor from "./ConfigTextEditor.vue";
 import SourceParameterField from "./SourceParameterField.vue";
 
-import type { CustomConfig } from "../types";
+import type { CustomConfig, MapImportResult } from "../types";
 
 const props = defineProps<{ entry: { file: CustomConfig; title: string; start?: number }; local?: boolean; create?: boolean; block?: SourceEntry; formIssue?: string; fromRuleForm?: boolean; openRuleForm?: (block: SourceEntry) => Promise<void>; baseFile?: CustomConfig }>();
-const emit = defineEmits<{ close: []; saved: [apply: boolean]; edited: [content: string] }>();
+const emit = defineEmits<{ close: []; saved: [apply: boolean, result?: MapImportResult]; edited: [content: string] }>();
 const error = ref("");
 const parseError = ref("");
 const name = ref(props.entry.file.name);
 const extension = name.value.endsWith(".stream") ? "stream" : "conf";
 const namePattern = String.raw`custom-[A-Za-z0-9][A-Za-z0-9._\-]{0,71}\.${extension}`;
 const file = props.entry.file;
-// A list row owns its server block. Parse failures can only be repaired at file scope.
-const range = props.block && !props.block.error ? sourceBlock(props.block) : undefined;
-const original = range?.raw ?? file.content;
-const source = ref(original);
+const source = ref(file.content);
+const selected = shallowRef(props.block?.error ? undefined : props.block);
+let range = selected.value ? sourceBlock(selected.value) : undefined;
 const mode = ref<"parameters" | "source">(props.block?.error ? "source" : "parameters");
 const groups = ref<ReturnType<typeof parameterGroups>>([]);
 function readParameters() {
-  groups.value = props.block
-    ? parameterGroups({file: {...file, content: source.value}})
-    : parameterGroups(props.entry);
+  if (selected.value) {
+    const site = locateEditedSite(selected.value, source.value);
+    const block = sourceBlock(site);
+    groups.value = parameterGroups({file: {...file, content: block.raw}}, site.line);
+    selected.value = site;
+    range = block;
+  } else {
+    groups.value = parameterGroups({...props.entry, start: props.block ? undefined : props.entry.start, file: {...file, content: source.value}});
+  }
 }
 try {
   readParameters();
@@ -36,7 +41,7 @@ try {
   if (props.block) mode.value = "source";
 }
 const fields = computed(() => groups.value.flatMap(group => group.fields));
-const dirty = computed(() => source.value !== original || (mode.value === "parameters" && fields.value.some(f => f.value !== f.original)));
+const dirty = computed(() => source.value !== file.content || (mode.value === "parameters" && fields.value.some(f => f.value !== f.original)));
 const canSave = computed(() => props.create || props.local || !!props.baseFile || dirty.value);
 const dialog = ref<HTMLDialogElement>();
 const saving = ref(false);
@@ -49,11 +54,21 @@ function requestClose() {
   }
   emit("close");
 }
-onMounted(() => dialog.value?.showModal());
+onMounted(async () => {
+  dialog.value?.showModal();
+  if (!previewMaps.value || parseError.value) return;
+  saving.value = true;
+  try { await previewMapImport({name: name.value.trim(), content: parameterText()}); }
+  catch (e) { error.value = errorMessage(e); }
+  finally { saving.value = false; }
+});
 
 function parameterText() {
   validateSourceConditions(fields.value, !!props.create || !!props.local || !!props.baseFile);
-  return editParameters(source.value, fields.value);
+  if (!range) return editParameters(source.value, fields.value);
+  const raw = editParameters(range.raw, fields.value);
+  if (raw === range.raw) return source.value;
+  return replaceSourceRange(range.source, raw).content;
 }
 function switchMode(next: typeof mode.value) {
   if (mode.value === next) return;
@@ -77,16 +92,38 @@ async function openForm() {
   catch (e) { error.value = errorMessage(e); }
   finally { saving.value = false; }
 }
+const previewMaps = computed(() => {
+  if (!props.create || extension !== "conf") return false;
+  try { return parseConfig(source.value).some(node => node.words[0] === "map" && node.children); }
+  catch { return false; }
+});
+const mapPreview = shallowRef<{name: string; content: string; result: MapImportResult}>();
+const currentPreview = computed(() => {
+  const preview = mapPreview.value;
+  if (!preview || preview.name !== name.value.trim()) return;
+  try { if (preview.content === parameterText()) return preview.result; }
+  catch { /* Invalid edits are reported by save. */ }
+});
+async function previewMapImport(input: CustomConfig) {
+  const result = await request<MapImportResult>("/custom-configs/map-import-preview", {method: "POST", body: jsonBody(input)});
+  mapPreview.value = {...input, result};
+}
 async function save(apply = false) {
   if (confirmReturn.value || saving.value || (!apply && !canSave.value)) return;
   saving.value = true;
   error.value = "";
   try {
-    const raw = mode.value === "source" ? source.value : parameterText();
-    const content = range ? replaceSourceRange(range.source, raw).content : raw;
+    const content = mode.value === "source" ? source.value : parameterText();
     if (props.local) { emit("edited", content); return; }
     if (props.create) {
-      await request("/custom-configs", { method: "POST", body: jsonBody({name: name.value.trim(), content}) });
+      const input = {name: name.value.trim(), content};
+      if (previewMaps.value && !currentPreview.value) {
+        await previewMapImport(input);
+        return;
+      }
+      const result = await request<MapImportResult>("/custom-configs", { method: "POST", body: jsonBody(input) });
+      emit("saved", apply, result);
+      return;
     } else {
       await request("/custom-configs/" + encodeURIComponent(file.name), {
         method: "PUT", body: jsonBody({ name: file.name, content, expected_content: props.baseFile?.content ?? file.content }),
@@ -114,7 +151,7 @@ async function save(apply = false) {
         <div v-else class="actions">
           <button v-if="block && !block.error && openRuleForm && !fromRuleForm" type="button" class="button ghost small" :disabled="dirty || saving" @click="openForm">打开规则表单</button>
           <button type="button" class="button ghost" :disabled="saving" @click="requestClose">{{ fromRuleForm ? "返回规则表单" : "取消" }}</button>
-          <button class="button" :class="block ? 'secondary' : 'primary'" :disabled="saving || (mode === 'parameters' && !!parseError) || !canSave">{{ local ? "使用此配置" : "保存为草稿" }}</button>
+          <button class="button" :class="block ? 'secondary' : 'primary'" :disabled="saving || (mode === 'parameters' && !!parseError) || !canSave">{{ local ? "使用此配置" : previewMaps ? (currentPreview ? "确认保存为草稿" : "预览导入") : "保存为草稿" }}</button>
           <button v-if="block" class="button primary" value="apply" :disabled="saving">保存并应用</button>
         </div>
       </header>
@@ -125,12 +162,12 @@ async function save(apply = false) {
               <button type="button" class="button small" :aria-pressed="mode === 'parameters'" :disabled="saving" @click="switchMode('parameters')">编辑参数</button>
               <button type="button" class="button small" :aria-pressed="mode === 'source'" :disabled="saving" @click="switchMode('source')">源码</button>
             </div>
-            <span>{{ file.name }} · 第 {{ block.line }} 行</span>
-            <NameConflictNotice v-if="!block.error" :block="block" />
+            <span>{{ file.name }}<template v-if="mode === 'parameters' && selected"> · 站点起始行 {{ selected.line }}<template v-if="selected.disabled"> · 已停用</template></template></span>
+            <NameConflictNotice v-if="mode === 'parameters' && selected && !selected.disabled && source === file.content" :block="selected" />
           </div>
           <p v-if="formIssue" role="status">{{ formIssue }}</p>
           <template v-if="mode === 'source'">
-            <label for="custom-config-content">{{ range ? '配置块源码' : '配置文件源码' }}</label>
+            <label for="custom-config-content">配置文件源码</label>
             <ConfigTextEditor v-model="source" :readonly="saving" />
           </template>
         </template>
@@ -138,10 +175,14 @@ async function save(apply = false) {
           <label for="source-param-name">文件名</label>
           <input id="source-param-name" v-model.trim="name" class="input" :pattern="namePattern" :title="'文件名须以 custom- 开头、以 .' + extension + ' 结尾'" required :disabled="saving" />
         </div>
+        <div v-if="currentPreview" role="status" class="map-preview">
+          <p v-if="currentPreview.moved?.length">将存入全局设置：{{ currentPreview.moved.join("、") }}</p>
+          <p v-for="warning in currentPreview.warnings" :key="warning">{{ warning }}</p>
+        </div>
         <template v-if="mode === 'parameters'">
           <p v-if="!error && !parseError && !groups.length">此配置块没有可在表单中编辑的参数，请编辑源码。</p>
           <fieldset v-for="group in groups" :key="group.fields[0].start">
-            <legend>{{ group.title }} · 第 {{ group.line + (range ? block!.line - 1 : 0) }} 行</legend>
+            <legend>{{ group.title }} · 第 {{ group.line }} 行</legend>
             <SourceParameterField v-for="field in group.fields" :key="field.start"
               :field="field" v-model="field.value" :stream="entry.file.name.endsWith('.stream')" :disabled="saving || field.readonly" />
           </fieldset>

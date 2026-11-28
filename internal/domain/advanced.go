@@ -220,17 +220,37 @@ type ProxyRedirect struct {
 	Disabled     bool   `json:"disabled,omitempty"`
 }
 
+type ConditionalReturn struct {
+	Variable string `json:"variable"`
+	Equals   string `json:"equals"`
+	Code     int    `json:"code"`
+	Text     string `json:"text"`
+}
+
+func validMIMEType(s string) bool {
+	return s == "" || mimeTypePattern.MatchString(s)
+}
+
+var mimeTypePattern = regexp.MustCompile(`^[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+$`)
+var conditionOperand = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+var parameterName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z_0-9]*$`)
+
 type LocationSettings struct {
-	InheritProxyDefaults   bool           `json:"inherit_proxy_defaults,omitempty"`
-	ProxyBuffering         *bool          `json:"proxy_buffering,omitempty"`
-	ProxyRequestBuffering  *bool          `json:"proxy_request_buffering,omitempty"`
-	ProxyRedirect          *ProxyRedirect `json:"proxy_redirect,omitempty"`
-	ProxySSLServerName     *bool          `json:"proxy_ssl_server_name,omitempty"`
-	UpstreamPath           string         `json:"upstream_path,omitempty"`
-	ProxyPassTrailingSlash bool           `json:"proxy_pass_trailing_slash,omitempty"`
-	ConnectTimeoutSeconds  int            `json:"connect_timeout_seconds,omitempty"`
-	ReadTimeoutSeconds     int            `json:"read_timeout_seconds,omitempty"`
-	SendTimeoutSeconds     int            `json:"send_timeout_seconds,omitempty"`
+	GatewayParams          *[]HeaderSetting   `json:"gateway_params,omitempty"`
+	DefaultType            string             `json:"default_type,omitempty"`
+	ConditionalReturn      *ConditionalReturn `json:"conditional_return,omitempty"`
+	LimitReqZone           string             `json:"limit_req_zone,omitempty"`
+	LimitReqStatus         int                `json:"limit_req_status,omitempty"`
+	InheritProxyDefaults   bool               `json:"inherit_proxy_defaults,omitempty"`
+	ProxyBuffering         *bool              `json:"proxy_buffering,omitempty"`
+	ProxyRequestBuffering  *bool              `json:"proxy_request_buffering,omitempty"`
+	ProxyRedirect          *ProxyRedirect     `json:"proxy_redirect,omitempty"`
+	ProxySSLServerName     *bool              `json:"proxy_ssl_server_name,omitempty"`
+	UpstreamPath           string             `json:"upstream_path,omitempty"`
+	ProxyPassTrailingSlash bool               `json:"proxy_pass_trailing_slash,omitempty"`
+	ConnectTimeoutSeconds  int                `json:"connect_timeout_seconds,omitempty"`
+	ReadTimeoutSeconds     int                `json:"read_timeout_seconds,omitempty"`
+	SendTimeoutSeconds     int                `json:"send_timeout_seconds,omitempty"`
 
 	BackendType          string             `json:"backend_type"`
 	UpstreamScheme       string             `json:"upstream_scheme"`
@@ -503,7 +523,7 @@ func NormalizeLocationSettings(settings *LocationSettings) {
 	settings.UpstreamHost = strings.TrimSpace(strings.Trim(settings.UpstreamHost, "[]"))
 	settings.StaticPath = strings.TrimSpace(settings.StaticPath)
 	settings.Expires = strings.TrimSpace(settings.Expires)
-	settings.ReturnTarget = strings.TrimSpace(settings.ReturnTarget)
+	// Preserve literal return bodies, including trailing whitespace.
 	if settings.BackendType == "" {
 		settings.BackendType = "proxy"
 	}
@@ -612,6 +632,30 @@ var upstreamPathPattern = regexp.MustCompile(`^/[A-Za-z0-9/._~+-]*$`)
 var redirectUpstreamName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,255}$`)
 
 func ValidateLocationSettings(settings LocationSettings, pools map[string]UpstreamPool) error {
+	if !validMIMEType(settings.DefaultType) {
+		return errors.New("默认内容类型无效")
+	}
+	if settings.GatewayParams != nil {
+		if !slices.Contains([]string{"fastcgi", "uwsgi", "scgi"}, settings.BackendType) {
+			return errors.New("当前后端不支持网关参数")
+		}
+		for _, p := range *settings.GatewayParams {
+			if !parameterName.MatchString(p.Name) || strings.ContainsAny(p.Value, "\x00\r\n") {
+				return errors.New("网关参数无效")
+			}
+		}
+	}
+	if c := settings.ConditionalReturn; c != nil {
+		if !strings.HasPrefix(c.Variable, "$") || !parameterName.MatchString(c.Variable[1:]) || !conditionOperand.MatchString(c.Equals) || c.Code < 200 || c.Code > 599 || strings.ContainsRune(c.Text, 0) {
+			return errors.New("条件返回参数无效")
+		}
+	}
+	if settings.LimitReqZone != "" && !parameterName.MatchString(settings.LimitReqZone) {
+		return errors.New("请求限流区域名无效")
+	}
+	if settings.LimitReqStatus != 0 && (settings.LimitReqStatus < 400 || settings.LimitReqStatus > 599) {
+		return errors.New("请求限流状态码无效")
+	}
 	if r := settings.ProxyRedirect; r != nil {
 		if r.PoolID != settings.UpstreamPoolID || settings.BackendType != "proxy" ||
 			(!r.Disabled && (r.PoolID == "" || !redirectUpstreamName.MatchString(r.OriginalHost))) ||
@@ -625,7 +669,7 @@ func ValidateLocationSettings(settings LocationSettings, pools map[string]Upstre
 	if settings.ProxyHTTPVersion != "" && settings.ProxyHTTPVersion != "1.0" && settings.ProxyHTTPVersion != "1.1" {
 		return errors.New("代理 HTTP 版本只支持 1.0 或 1.1")
 	}
-	allowed := map[string]bool{"proxy": true, "static": true, "return": true, "grpc": true, "fastcgi": true, "uwsgi": true, "scgi": true, "memcached": true, "status": true}
+	allowed := map[string]bool{"proxy": true, "static": true, "return": true, "grpc": true, "fastcgi": true, "uwsgi": true, "scgi": true, "memcached": true, "status": true, "access": true}
 	if !allowed[settings.BackendType] {
 		return errors.New("Location 后端类型不支持")
 	}
@@ -666,7 +710,7 @@ func ValidateLocationSettings(settings LocationSettings, pools map[string]Upstre
 		if settings.ReturnCode < 200 || settings.ReturnCode > 599 {
 			return errors.New("返回状态码必须为 200 到 599")
 		}
-		if strings.ContainsAny(settings.ReturnTarget, "{};\r\n") {
+		if strings.ContainsRune(settings.ReturnTarget, 0) {
 			return errors.New("返回目标包含不允许的字符")
 		}
 	}
@@ -1093,13 +1137,13 @@ func validateSettingsAdvanced(settings Settings) error {
 	if settings.Logging.RotateSizeMB < 1 || settings.Logging.RotateSizeMB > 10240 || settings.Logging.RotateKeep < 1 || settings.Logging.RotateKeep > 100 {
 		return errors.New("日志轮转参数超出允许范围")
 	}
-	if err := validateDynamicRouting(settings.Routing); err != nil {
+	if err := ValidateRouting(settings.Routing); err != nil {
 		return err
 	}
 	return nil
 }
 
-func validateDynamicRouting(settings DynamicRoutingSettings) error {
+func ValidateRouting(settings DynamicRoutingSettings) error {
 	if len(settings.Maps)+len(settings.Geos)+len(settings.Splits) > 64 {
 		return errors.New("动态路由定义不能超过 64 个")
 	}
@@ -1111,7 +1155,7 @@ func validateDynamicRouting(settings DynamicRoutingSettings) error {
 			return errors.New("Map 定义不完整或包含不安全值")
 		}
 		for _, entry := range item.Entries {
-			if !checkKey(entry.Key) || !checkOutput(entry.Value) {
+			if !checkOutput(entry.Key) || !checkOutput(entry.Value) {
 				return errors.New("Map 条目不合法")
 			}
 		}

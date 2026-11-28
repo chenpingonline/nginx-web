@@ -18,8 +18,41 @@ func (s *AppService) ToggleRule(id string, stream, enabled bool) (ApplyResult, e
 	if !domain.ValidID(id) {
 		return ApplyResult{}, errors.New("规则 ID 不合法")
 	}
+	setFlag := func(state *State) bool {
+		if stream {
+			for i := range state.StreamRules {
+				if state.StreamRules[i].ID == id {
+					state.StreamRules[i].Enabled = enabled
+					return true
+				}
+			}
+		} else {
+			for i := range state.Rules {
+				if state.Rules[i].ID == id {
+					state.Rules[i].Enabled = enabled
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return s.toggleApplied(enabled, func(draft, candidate *State) error {
+		if !setFlag(draft) {
+			return errors.New("找不到指定规则")
+		}
+		if !setFlag(candidate) {
+			return errors.New("该规则尚未应用，请先保存并应用规则，再使用即时启停")
+		}
+		return nil
+	})
+}
+
+func (s *AppService) toggleApplied(enabled bool, change func(draft, applied *State) error) (ApplyResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.checkInstallRecovery(); err != nil {
+		return ApplyResult{}, err
+	}
 	var base, candidate State
 	var result ApplyResult
 	var activated bool
@@ -33,29 +66,8 @@ func (s *AppService) ToggleRule(id string, stream, enabled bool) (ApplyResult, e
 			return errors.New("尚无可确认的已应用配置，请先检查并应用配置，再使用即时启停")
 		}
 		candidate = domain.CloneState(base)
-		setFlag := func(state *State) bool {
-			if stream {
-				for i := range state.StreamRules {
-					if state.StreamRules[i].ID == id {
-						state.StreamRules[i].Enabled = enabled
-						return true
-					}
-				}
-			} else {
-				for i := range state.Rules {
-					if state.Rules[i].ID == id {
-						state.Rules[i].Enabled = enabled
-						return true
-					}
-				}
-			}
-			return false
-		}
-		if !setFlag(draft) {
-			return errors.New("找不到指定规则")
-		}
-		if !setFlag(&candidate) {
-			return errors.New("该规则尚未应用，请先保存并应用规则，再使用即时启停")
+		if err := change(draft, &candidate); err != nil {
+			return err
 		}
 		domain.ApplyStateDefaults(draft)
 		if err := domain.ValidateState(*draft); err != nil {
@@ -163,6 +175,7 @@ func configurationContent(state State) State {
 	state.LastAppliedAt = nil
 	state.LastApplyMessage = ""
 	state.LastApplyError = ""
+	state.RestoreWarning = ""
 	state.UpdatedAt = time.Time{}
 	// Certificate inventory is global; renewal is deployed independently.
 	state.Certificates = nil

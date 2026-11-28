@@ -62,20 +62,21 @@ type AppService struct {
 }
 
 type Overview struct {
-	HiddenMenus      []string    `json:"hidden_menus,omitempty"`
-	AppName          string      `json:"app_name"`
-	AppVersion       string      `json:"app_version"`
-	NginxVersion     string      `json:"nginx_version"`
-	Nginx            NginxStatus `json:"nginx"`
-	RuleCount        int         `json:"rule_count"`
-	EnabledCount     int         `json:"enabled_count"`
-	CertificateCount int         `json:"certificate_count"`
-	Dirty            bool        `json:"dirty"`
-	AppliedKnown     bool        `json:"applied_known"`
-	LastAppliedAt    *time.Time  `json:"last_applied_at,omitempty"`
-	LastApplyMessage string      `json:"last_apply_message,omitempty"`
-	LastApplyError   string      `json:"last_apply_error,omitempty"`
-	Settings         Settings    `json:"settings"`
+	HiddenMenus            []string    `json:"hidden_menus,omitempty"`
+	AppName                string      `json:"app_name"`
+	AppVersion             string      `json:"app_version"`
+	NginxVersion           string      `json:"nginx_version"`
+	Nginx                  NginxStatus `json:"nginx"`
+	RuleCount              int         `json:"rule_count"`
+	EnabledCount           int         `json:"enabled_count"`
+	CertificateCount       int         `json:"certificate_count"`
+	Dirty                  bool        `json:"dirty"`
+	AppliedKnown           bool        `json:"applied_known"`
+	LastAppliedAt          *time.Time  `json:"last_applied_at,omitempty"`
+	LastApplyMessage       string      `json:"last_apply_message,omitempty"`
+	LastApplyError         string      `json:"last_apply_error,omitempty"`
+	InstallRecoveryWarning string      `json:"install_recovery_warning,omitempty"`
+	Settings               Settings    `json:"settings"`
 }
 
 type CertificateInput struct {
@@ -144,7 +145,7 @@ func (s *AppService) PrepareUpgrade(previous string) (ApplyResult, error) {
 	}
 	// An edited draft is not an installation-time runtime configuration.
 	if !sameToggleConfiguration(state, domain.DefaultState()) {
-		return ApplyResult{}, errors.New("无法确认升级前的已应用配置，已保留草稿，请检查配置记录")
+		return ApplyResult{}, errNoAppliedBaseline
 	}
 	return s.nginx.Prepare(state)
 }
@@ -153,20 +154,21 @@ func (s *AppService) Overview() Overview {
 	state := s.State()
 	_, appliedKnown := s.appliedState(state)
 	return Overview{
-		HiddenMenus:      s.hiddenMenus(),
-		AppName:          domain.AppName,
-		AppVersion:       domain.AppVersion,
-		NginxVersion:     domain.NginxVersion,
-		Nginx:            s.nginx.Status(state),
-		RuleCount:        len(state.Rules) + len(state.StreamRules),
-		EnabledCount:     domain.EnabledRuleCount(state),
-		CertificateCount: len(state.Certificates),
-		Dirty:            state.Dirty,
-		AppliedKnown:     appliedKnown,
-		LastAppliedAt:    state.LastAppliedAt,
-		LastApplyMessage: state.LastApplyMessage,
-		LastApplyError:   state.LastApplyError,
-		Settings:         state.Settings,
+		HiddenMenus:            s.hiddenMenus(),
+		AppName:                domain.AppName,
+		AppVersion:             domain.AppVersion,
+		NginxVersion:           domain.NginxVersion,
+		Nginx:                  s.nginx.Status(state),
+		RuleCount:              len(state.Rules) + len(state.StreamRules),
+		EnabledCount:           domain.EnabledRuleCount(state),
+		CertificateCount:       len(state.Certificates),
+		Dirty:                  state.Dirty,
+		AppliedKnown:           appliedKnown,
+		LastAppliedAt:          state.LastAppliedAt,
+		LastApplyMessage:       state.LastApplyMessage,
+		LastApplyError:         state.LastApplyError,
+		InstallRecoveryWarning: s.installRecoveryWarning(),
+		Settings:               state.Settings,
 	}
 }
 
@@ -673,7 +675,14 @@ func (s *AppService) Apply(summary string) (ApplyResult, error) {
 		})
 		return ApplyResult{}, err
 	}
-	return s.recordAppliedState(state, result, summary)
+	result, err = s.recordAppliedState(state, result, summary)
+	if err != nil {
+		return result, err
+	}
+	if err := os.Remove(s.installRecoveryPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return result, fmt.Errorf("配置已应用，但清理安装恢复标记失败: %w", err)
+	}
+	return result, nil
 }
 
 // Caller holds s.mu; draft saves may still arrive while Nginx is activating.
@@ -689,6 +698,7 @@ func (s *AppService) recordAppliedState(state State, result ApplyResult, summary
 	applied.RuntimeConfigVersion = runtimeConfigVersion
 	applied.LastApplyMessage = result.Message
 	applied.LastApplyError = ""
+	applied.RestoreWarning = ""
 	data, persistErr := json.Marshal(applied)
 	if persistErr == nil {
 		persistErr = fileutil.WriteFileAtomic(s.paths.AppliedState(), data, 0600)
@@ -701,6 +711,7 @@ func (s *AppService) recordAppliedState(state State, result ApplyResult, summary
 		current.RuntimeConfigVersion = runtimeConfigVersion
 		current.LastApplyMessage = result.Message
 		current.LastApplyError = ""
+		current.RestoreWarning = ""
 		if persistErr != nil {
 			current.LastApplyError = "Nginx 已应用，但生效快照保存失败，无法确认同步状态"
 		}
@@ -741,6 +752,7 @@ func (s *AppService) DiscardDraft() (State, error) {
 	applied.LastAppliedAt = current.LastAppliedAt
 	applied.LastApplyMessage = "已放弃未应用的草稿修改"
 	applied.LastApplyError = ""
+	applied.RestoreWarning = ""
 	if err := pathsecurity.ValidateState(applied); err != nil {
 		return State{}, err
 	}
@@ -751,6 +763,9 @@ func (s *AppService) DiscardDraft() (State, error) {
 }
 
 func (s *AppService) NginxStart() (ApplyResult, error) {
+	if err := s.checkInstallRecovery(); err != nil {
+		return ApplyResult{}, err
+	}
 	if s.State().PortMigrationPending {
 		if _, err := s.Prepare(); err != nil {
 			return ApplyResult{}, err
@@ -765,6 +780,9 @@ func (s *AppService) NginxStop() (ApplyResult, error) {
 }
 
 func (s *AppService) NginxReload() (ApplyResult, error) {
+	if err := s.checkInstallRecovery(); err != nil {
+		return ApplyResult{}, err
+	}
 	if s.State().PortMigrationPending {
 		if _, err := s.Prepare(); err != nil {
 			return ApplyResult{}, err
@@ -825,6 +843,7 @@ func (s *AppService) ListRevisions() ([]Revision, error) {
 		if err := json.Unmarshal(data, &revision); err != nil {
 			return nil, fmt.Errorf("读取配置历史 %s 失败: %w", entry.Name(), err)
 		}
+		domain.UpgradeCustomSiteState(&revision.State)
 		revisions = append(revisions, revision)
 	}
 	sort.Slice(revisions, func(i, j int) bool {
@@ -848,6 +867,7 @@ func (s *AppService) RestoreRevision(id string) (State, error) {
 		return State{}, err
 	}
 	current := s.store.Snapshot()
+	domain.UpgradeCustomSiteState(&revision.State)
 	next := domain.CloneState(revision.State)
 	// Imported certificate material is global and secret; restoring an old
 	// revision must never silently delete certificates added later.

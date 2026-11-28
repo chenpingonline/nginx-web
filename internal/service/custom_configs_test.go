@@ -1,6 +1,7 @@
 package service
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/chenpingonline/nginx-web/internal/domain"
@@ -35,7 +36,7 @@ func TestCustomConfigRejectsStaleParameterEdit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.UpdateCustomConfig(original.Name, original, &original.Content); err == nil || s.State().CustomConfigs[0] != saved {
+	if _, err = s.UpdateCustomConfig(original.Name, original, &original.Content); err == nil || !reflect.DeepEqual(s.State().CustomConfigs[0], saved) {
 		t.Fatal("stale edit must leave the newer draft intact")
 	}
 }

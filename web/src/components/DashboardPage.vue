@@ -169,6 +169,10 @@ const issue = computed(() => {
     <div v-if="error" class="notice danger dashboard-notice" role="alert">
       <PhWarningCircle :size="18" /><span>刷新失败：{{ error }}。{{ data ? "下面保留上次数据。" : "" }}</span><button class="button small" @click="load">重试</button>
     </div>
+    <div v-if="overview.install_recovery_warning" class="notice warning dashboard-notice" role="alert">
+      <PhWarningCircle :size="18" /><span>安装已保留配置，未启动 Nginx。请修复后手动应用：{{ overview.install_recovery_warning }}</span>
+      <button v-if="menuEnabled('rules')" class="button secondary small" @click="emit('navigate', 'rules')">检查代理规则</button>
+    </div>
     <div v-if="overview.last_apply_error" class="notice danger dashboard-notice" role="alert">
       <PhWarningCircle :size="18" /><span>最近应用失败：{{ overview.last_apply_error }}</span><button v-if="menuEnabled('config')" class="button secondary small" @click="emit('navigate', 'config')">查看配置</button>
     </div>

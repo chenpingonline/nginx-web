@@ -33,6 +33,9 @@ func ValidateCustomConfigs(configs []CustomConfig) error {
 		if strings.TrimSpace(config.Content) == "" {
 			return fmt.Errorf("自定义配置文件 %q 不能为空", config.Name)
 		}
+		if _, err := config.RuntimeContent(); err != nil {
+			return err
+		}
 		if len(config.Content) > 1024*1024 {
 			return fmt.Errorf("自定义配置文件 %q 不能超过 1 MB", config.Name)
 		}

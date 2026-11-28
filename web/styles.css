@@ -123,6 +123,8 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .button.primary:hover:not(:disabled) { background: var(--accent-dark); }
 .button.secondary { background: rgba(255,255,255,.72); color: var(--text); border-color: var(--line-strong); box-shadow: 0 1px 2px rgba(20,35,50,.035); }
 .button.ghost { background: rgba(255,255,255,.32); color: var(--text-muted); border-color: var(--line); }
+.button.ghost:enabled { color: var(--text); }
+.button.ghost:enabled > svg { color: var(--text-muted); }
 .button.danger { background: var(--danger); color: white; }
 .button.danger-ghost { background: var(--danger-soft); color: var(--danger); }
 .button.small { min-height: 30px; padding: 0 9px; font-size: 13px; }
@@ -431,6 +433,7 @@ html[data-theme="light"] .app-update-github { color: #fff; }
 .modal-backdrop:has(.confirm-modal) { z-index: 110; }
 .confirm-modal { width: min(430px, 100%); }
 .confirm-modal .modal-header { border-bottom: 0; padding: 8px 16px 6px; }
+.confirm-modal .map-confirm-source { min-height: 0; max-height: 45vh; margin: 8px 16px; border-radius: 6px; }
 .confirm-modal .modal-footer { background: transparent; }
 
 .toast-region { position: fixed; right: 20px; bottom: 20px; z-index: 200; display: grid; gap: 9px; width: min(360px, calc(100vw - 40px)); }
@@ -591,6 +594,9 @@ html[data-theme="dark"] .button.primary > svg { color: #82a9ca; }
 html[data-theme="dark"] .button.secondary { color: #dfe3e8; background: rgba(35, 37, 40, .74); border-color: rgba(181, 194, 209, .34); }
 html[data-theme="dark"] .button.secondary > svg { color: #aab7c3; }
 html[data-theme="dark"] .button.ghost { color: #c0c6cd; background: rgba(27, 29, 31, .55); border-color: rgba(174, 185, 198, .2); box-shadow: inset 0 1px rgba(255,255,255,.05), 0 2px 6px rgba(0,0,0,.12); }
+html[data-theme="dark"] .button:is(.ghost, .secondary):enabled { color: var(--text); }
+html[data-theme="dark"] .button.ghost:enabled > svg { color: #c0c6cd; }
+html[data-theme="dark"] .button.ghost:hover:enabled > svg { color: #eef0f2; }
 html[data-theme="dark"] .button.ghost:hover:not(:disabled) { color: #eef0f2; border-color: rgba(197, 207, 219, .4); }
 html[data-theme="dark"] .button.danger { background: rgba(190, 75, 78, .9); border-color: rgba(244, 144, 146, .42); color: white; }
 html[data-theme="dark"] .button.danger-ghost { background: rgba(210, 72, 72, .11); border-color: rgba(236,119,119,.2); color: #ef9696; }

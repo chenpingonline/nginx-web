@@ -8,7 +8,7 @@ import HttpRuleTableHead from "./HttpRuleTableHead.vue";
 import ProxyAddress from "./ProxyAddress.vue";
 
 defineProps<{ entries: SourceEntry[]; ruleEditor?: boolean; busy?: boolean; pending?: SourceEntry }>();
-defineEmits<{ disable: [entry: SourceEntry]; remove: [entry: SourceEntry]; preview: [entry: SourceEntry]; edit: [entry: SourceEntry]; copy: [value: string, label: string] }>();
+defineEmits<{ toggle: [entry: SourceEntry, enabled: boolean]; remove: [entry: SourceEntry]; preview: [entry: SourceEntry]; edit: [entry: SourceEntry]; copy: [value: string, label: string] }>();
 
 const collapsed = ref(false);
 function canOpenEntrance(value: string) {
@@ -44,15 +44,16 @@ function toggle(entry: SourceEntry) {
         <tbody>
           <template v-for="item in entries" :key="keyOf(item)">
             <tr>
-              <td><RuleStatusSwitch v-if="ruleEditor && !item.error" :enabled="true" :pending-enabled="pending === item ? false : undefined" :disabled="!!busy" :label="'停用规则 ' + item.title" @change="$emit('disable', item)" /><span v-else class="badge" :class="item.error ? 'warning' : 'success'">{{ item.error ? '解析异常' : '已配置' }}</span></td>
+              <td><RuleStatusSwitch v-if="ruleEditor && !item.error" :enabled="!item.disabled" :pending-enabled="pending && keyOf(pending) === keyOf(item) ? !!item.disabled : undefined" :disabled="!!busy" :label="(item.disabled ? '启用规则 ' : '停用规则 ') + item.title" @change="$emit('toggle', item, $event)" /><span v-else class="badge" :class="item.error ? 'warning' : 'success'">{{ item.error ? '解析异常' : '已配置' }}</span></td>
               <td class="rule-name"><span class="rule-cell-text" :title="item.title">{{ item.title }}</span></td>
               <td>
                 <ProxyAddress v-for="value in item.entrances" :key="value" :value="value" entry :openable="canOpenEntrance(value)" @copy="(address, label) => $emit('copy', address, label)" />
                 <span v-if="!item.entrances.length">—</span>
               </td>
               <td>
-                <ProxyAddress v-for="target in item.targets" :key="target" :value="target" @copy="(address, label) => $emit('copy', address, label)" />
-                <span v-if="!item.targets.length">—</span>
+                <div v-if="item.staticPath" class="rule-cell-text" :title="item.staticPath">静态文件 · {{ item.staticPath }}</div>
+                <ProxyAddress v-for="target in item.summaryTargets" :key="target" :value="target" @copy="(address, label) => $emit('copy', address, label)" />
+                <span v-if="!item.summaryTargets.length && !item.staticPath">—</span>
               </td>
               <td>
                 <div class="table-actions">

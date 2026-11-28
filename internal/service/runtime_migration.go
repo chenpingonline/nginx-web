@@ -32,6 +32,7 @@ func (s *AppService) migrationBaseline(draft State) (State, bool, error) {
 		if err := json.Unmarshal(raw, &candidate); err != nil {
 			return State{}, false, fmt.Errorf("读取迁移基准失败: %w", err)
 		}
+		domain.UpgradeCustomSiteState(&candidate)
 		if matches(candidate) {
 			return candidate, true, nil
 		}

@@ -25,6 +25,11 @@ func (s *AppService) UpdateCustomConfig(original string, input domain.CustomConf
 					if expected != nil && configs[index].Content != *expected {
 						return errors.New("源文件已更改，请刷新列表后重新编辑")
 					}
+					disabled, err := configs[index].EditedSites(input.Content)
+					if err != nil {
+						return err
+					}
+					input.DisabledServers = disabled
 					configs[index] = input
 					found = true
 					break

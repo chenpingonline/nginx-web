@@ -17,7 +17,7 @@ import (
 const (
 	AppName       = "nginx-web"
 	NginxVersion  = "1.30.7"
-	SchemaVersion = 5
+	SchemaVersion = 6
 )
 
 var (
@@ -45,6 +45,10 @@ type Settings struct {
 }
 
 type ProxyRule struct {
+	ListenIPv4            string             `json:"listen_ipv4,omitempty"`
+	ListenIPv6            string             `json:"listen_ipv6,omitempty"`
+	CleartextHTTP2        bool               `json:"cleartext_http2,omitempty"`
+	DefaultType           string             `json:"default_type,omitempty"`
 	Comments              []ConfigComment    `json:"comments,omitempty"`
 	InheritNginxBodySize  bool               `json:"inherit_nginx_body_size,omitempty"`
 	ListenType            string             `json:"listen_type,omitempty"`
@@ -119,12 +123,14 @@ type State struct {
 	LastAppliedAt        *time.Time        `json:"last_applied_at,omitempty"`
 	LastApplyMessage     string            `json:"last_apply_message,omitempty"`
 	LastApplyError       string            `json:"last_apply_error,omitempty"`
+	RestoreWarning       string            `json:"restore_warning,omitempty"`
 	UpdatedAt            time.Time         `json:"updated_at"`
 }
 
 type CustomConfig struct {
-	Name    string `json:"name"`
-	Content string `json:"content"`
+	DisabledServers []int  `json:"disabled_servers,omitempty"`
+	Name            string `json:"name"`
+	Content         string `json:"content"`
 }
 
 type Revision struct {
@@ -305,6 +311,21 @@ func (rule ProxyRule) RequestBodySize() (string, error) {
 func ValidateRule(rule ProxyRule, certs map[string]CertificateMeta, pools ...map[string]UpstreamPool) error {
 	if err := validateConfigComments(rule.Comments); err != nil {
 		return err
+	}
+	for _, binding := range []struct {
+		addr string
+		ipv6 bool
+	}{{rule.ListenIPv4, false}, {rule.ListenIPv6, true}} {
+		if binding.addr == "" {
+			continue
+		}
+		ip := net.ParseIP(binding.addr)
+		if ip == nil || (ip.To4() == nil) != binding.ipv6 {
+			return errors.New("监听 IP 地址与地址族不匹配")
+		}
+	}
+	if !validMIMEType(rule.DefaultType) {
+		return errors.New("默认内容类型无效")
 	}
 	if err := ValidateListenType(rule.ListenType); err != nil {
 		return err

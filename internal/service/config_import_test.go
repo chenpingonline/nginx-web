@@ -1,6 +1,7 @@
 package service
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -68,7 +69,7 @@ func TestSourceRuleReplacementIsAtomic(t *testing.T) {
 	}
 	input.Expected = preview
 	input.Source.Expected += " "
-	if _, err := s.ImportConfig(input, true); err == nil || len(s.State().Rules) != 0 || s.State().CustomConfigs[0] != file {
+	if _, err := s.ImportConfig(input, true); err == nil || len(s.State().Rules) != 0 || !reflect.DeepEqual(s.State().CustomConfigs[0], file) {
 		t.Fatal("stale source was converted")
 	}
 	input.Source.Expected = file.Content
@@ -161,5 +162,54 @@ func TestCommentedSiteAndNamedPoolRemainLinkedAfterEdit(t *testing.T) {
 	}
 	if got := s.State().UpstreamPools[0]; got.ConfigName() != "web" || len(got.Comments) != 1 {
 		t.Fatalf("updated pool: %#v", got)
+	}
+}
+
+func TestSourcePreviewUsesNamedPoolWithoutImportingIt(t *testing.T) {
+	s := testService(t)
+	const block = "server { listen 38452; # 测试入口\n server_name test.invalid; location / { proxy_pass http://qa052_nodes; } }"
+	const prefix = "upstream qa052_nodes { server 127.0.0.1:38452; }\n\n"
+	file, err := s.SaveCustomConfig("", domain.CustomConfig{Name: "custom-qa.conf", Content: prefix + block})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := domain.UpstreamPool{ID: "0123456789ab", Name: "qa052_nodes", NginxName: "qa052_nodes", Protocol: "http", Servers: []domain.UpstreamServer{{Host: "127.0.0.1", Port: 38452}}}
+	rule := ProxyRule{ID: "abcdef123456", Name: "test", Domains: []string{"test.invalid"}, Enabled: true, ListenPort: 38452, UpstreamPoolID: pool.ID, Comments: []domain.ConfigComment{{Anchor: "/server:0/listen:0", Text: "# 测试入口", Inline: true}}}
+	input := ConfigImport{Source: &ImportSource{Name: file.Name, Expected: file.Content, Start: len(prefix), End: len(prefix) + len(block)}, Pools: []domain.UpstreamPool{pool}, Rules: []ProxyRule{rule}}
+	output, err := s.ImportConfig(input, false)
+	if err != nil || len(output) != 1 || !strings.Contains(output[0], "proxy_pass http://qa052_nodes;") || !strings.Contains(output[0], "; # 测试入口") {
+		t.Fatalf("unexpected preview %q: %v", output, err)
+	}
+	input.Expected = output
+	if _, err = s.ImportConfig(input, true); err == nil {
+		t.Fatal("preview-only pool could be committed")
+	}
+	state := s.State()
+	if len(state.UpstreamPools) != 0 || len(state.Rules) != 0 || len(state.CustomConfigs) != 1 || !reflect.DeepEqual(state.CustomConfigs[0], file) {
+		t.Fatal("source preview changed the saved state")
+	}
+}
+
+func TestInspectMissingStaticDirectoryChecksOnlyOnSavePreview(t *testing.T) {
+	s := testService(t)
+	const block = "server { listen 127.0.0.1:39769; server_name missing.invalid; location / { root /missing-qa-static-dir; } }"
+	file, err := s.SaveCustomConfig("", domain.CustomConfig{Name: "custom-missing.conf", Content: block})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := ProxyRule{ID: "abcdef123456", Name: "static", Domains: []string{"missing.invalid"}, ListenIPv4: "127.0.0.1", ListenPort: 39769, UpstreamHost: "127.0.0.1", UpstreamPort: 8080, RootLocation: domain.LocationSettings{BackendType: "static", StaticPath: "/missing-qa-static-dir"}}
+	input := ConfigImport{Source: &ImportSource{Name: file.Name, Expected: file.Content, Start: 0, End: len(block)}, Rules: []ProxyRule{rule}}
+	form, err := s.InspectSourceRule(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(form["content"].(string), "listen 127.0.0.1:39769;") {
+		t.Fatal(form)
+	}
+	if _, err := s.ImportConfig(input, false); err == nil || !strings.Contains(err.Error(), "静态文件目录") {
+		t.Fatalf("save preview: %v", err)
+	}
+	if got := s.State().CustomConfigs[0]; got.Content != file.Content {
+		t.Fatal("inspection changed the source")
 	}
 }

@@ -34,7 +34,8 @@ import {
   PhXCircle,
 } from "@phosphor-icons/vue";
 import { errorMessage, jsonBody, request } from "./api";
-import { createCustomConfig } from "./customConfigCreate";
+import { readCommentedBlocks } from "./configComments";
+import { createCustomConfig, sourceRulePools } from "./customConfigCreate";
 import { highlightLog, searchLogLines } from "./logHighlight";
 const fnosMode = !__STANDALONE__;
 const appVersion = __APP_VERSION__;
@@ -64,13 +65,13 @@ import ProxyAddress from "./components/ProxyAddress.vue";
 import HttpRuleTableHead from "./components/HttpRuleTableHead.vue";
 import ConfigSources from "./components/ConfigSources.vue";
 import ConfigTextEditor from "./components/ConfigTextEditor.vue";
-import { UnsupportedFormError, replaceSourceRange, formSourceBlock, updateSourceBlock, sourceBlock, sourceRuleCandidate, ruleDirectives, sourceEntries,matchSource,type SourceEntry } from "./nginxConfig";
+import { parseConfig, UnsupportedFormError, replaceSourceRange, formSourceBlock, updateSourceBlock, sourceBlock, sourceRuleCandidate, ruleDirectives, sourceEntries,matchSource,type SourceEntry } from "./nginxConfig";
 import StreamRulesPage from "./components/StreamRulesPage.vue";
 import type {
   ApplyResult,
   AuthProfile,
   CertificateInput,
-  CustomConfig,
+  CustomConfig, MapImportResult,
   GeneratedConfig,
   LogResponse,
   LogType,
@@ -214,6 +215,7 @@ const incompatiblePorts = computed(() => {
   for (const group of value.rule_groups ?? []) if (group.listen_port < minListenPort) items.push(`分组「${group.name}」：${group.listen_port}`);
   return items;
 });
+const installRecoveryWarning = computed(() => overview.value?.install_recovery_warning ?? "");
 const appliedConfigurationKnown = computed(() => overview.value?.applied_known ?? false);
 const restoredRevision = computed(() => state.value?.dirty && state.value.draft_revision_id
   ? revisions.value.find(item => item.id === state.value!.draft_revision_id) : undefined);
@@ -285,6 +287,7 @@ const confirmBox = reactive({
   open: false,
   title: "",
   message: "",
+  detail: "",
   resolve: null as ((value: boolean) => void) | null,
 });
 const currentPage = computed(
@@ -419,7 +422,28 @@ async function keepSource(source: string, stream: boolean, line?: number) {
     configEditor.value?.focusLine(line);
   }
 }
-async function imported() {importing.value=false;await loadCore(true);toast("导入已保存为草稿","success");}
+const mapNotice = ref<MapImportResult>();
+function reportMapImport(result?: MapImportResult) {
+  if (!result?.moved?.length && !result?.warnings?.length) return false;
+  if (result.warnings?.length) mapNotice.value = result;
+  else toast(`已将 ${result.moved!.length} 个 HTTP Map 存入全局设置草稿`, "success");
+  return true;
+}
+async function imported(result?: MapImportResult) {
+  importing.value=false;
+  await loadCore(true);
+  if (!reportMapImport(result)) toast("导入已保存为草稿","success");
+}
+async function migrateMap(file: CustomConfig, offset: number, variable: string, line: number) {
+  const path = "/custom-configs/" + encodeURIComponent(file.name) + "/map-migration";
+  const input = {expected_content: file.content, start: new TextEncoder().encode(file.content.slice(0,offset)).length};
+  const preview = await mutate(() => request<MapImportResult>(path, {method:"POST", body:jsonBody(input)}));
+  if (!preview) return;
+  const block = parseConfig(file.content).find(n => n.start === offset);
+  if (!block || !await ask("迁移到全局设置", `将 ${variable} 存入全局设置草稿，并移除 ${file.name} 第 ${line} 行的以下定义。`, file.content.slice(offset,block.end))) return;
+  const saved = await mutate(() => request<MapImportResult>(path, {method:"POST", body:jsonBody({...input, confirm:true})}));
+  if (saved) { await loadCore(true); reportMapImport(saved); }
+}
 const ruleBackends = computed(() => {
   const pools = new Map(state.value?.upstream_pools.map(pool => [pool.id, pool.name]));
   return new Map((state.value?.rules ?? []).map(rule => [rule.id, ruleBackend(rule, pools)]));
@@ -555,27 +579,31 @@ const configCopied = ref(false);
 let configCopiedTimer: number | undefined;
 const parameterEntry = ref<{file: CustomConfig; title: string; start?: number}>();
 const customConfigOpen = ref(false);
-const customConfigOriginal = ref("");
+const customConfigOriginal = ref<CustomConfig>();
 const keepCustomFile = ref(false);
 const conversionNotice = ref<{name: string; content: string; reason: string}>();
 const exampleCustomConfig = "server {\n    listen 8080;\n    server_name example.com;\n    location / { return 200; }\n}\n";
 const customConfigForm = reactive<CustomConfig>({ name: "custom-config.conf", content: exampleCustomConfig });
-function openCustomConfig(config?: CustomConfig) {
+async function openCustomConfig(config?: CustomConfig, line?: number) {
   keepCustomFile.value = false;
-  customConfigOriginal.value = config?.name ?? "";
+  customConfigOriginal.value = config;
   customConfigForm.name = config?.name ?? "custom-config.conf";
   customConfigForm.content = config?.content ?? exampleCustomConfig;
   customConfigOpen.value = true;
+  if (line !== undefined) {
+    await nextTick();
+    configEditor.value?.focusLine(line);
+  }
 }
 async function saveCustomConfig() {
   const original = customConfigOriginal.value;
   const file = {...customConfigForm};
   const result = await mutate(async () => {
     if (!original && !keepCustomFile.value && state.value) return createCustomConfig(file, state.value);
-    const saved = await request<CustomConfig>(original ? `/custom-configs/${encodeURIComponent(original)}` : "/custom-configs", {
-      method: original ? "PUT" : "POST", body: jsonBody(file),
+    const saved = await request<MapImportResult>(original ? `/custom-configs/${encodeURIComponent(original.name)}` : "/custom-configs", {
+      method: original ? "PUT" : "POST", body: jsonBody({...file, expected_content: original?.content}),
     });
-    return {kind: "file" as const, name: saved.name, reason: ""};
+    return {kind: "file" as const, name: saved.name, reason: "", mapResult: saved};
   });
   if (!result) return;
   customConfigOpen.value = false;
@@ -583,10 +611,10 @@ async function saveCustomConfig() {
   if (result.kind === "rules") {
     toast(`已保存为 ${result.count} 条${file.name.endsWith(".stream") ? " TCP/UDP" : " HTTP(S)"} 代理表单规则${result.pools ? `和 ${result.pools} 个转发服务组` : ""}，请校验后应用`, "success");
   } else {
-    configTab.value = result.name;
+    configTab.value = result.mapResult.no_file ? "master" : result.name;
     const saved = selectedCustomConfig.value;
     conversionNotice.value = result.reason && saved ? {...saved, reason: result.reason} : undefined;
-    toast("自定义配置已保存为草稿，请校验后应用", "success");
+    if (!reportMapImport(result.mapResult)) toast("自定义配置已保存为草稿，请校验后应用", "success");
   }
 }
 async function deleteCustomConfig(config: CustomConfig) {
@@ -763,6 +791,8 @@ async function discardDraft() {
 const sourceReplacement = ref<ReturnType<typeof sourceRuleCandidate>["source"]>();
 const ruleSourceEntry = ref<SourceEntry>();
 const annotatedHTTPSource = ref(false);
+const sourceFormBaseline = ref("");
+const sourcePreviewPools = ref<UpstreamPool[]>([]);
 async function inspectSource(entry: SourceEntry) {
   const block = formSourceBlock(entry);
   if (block.annotated) {
@@ -770,44 +800,44 @@ async function inspectSource(entry: SourceEntry) {
     if (form.kind!=="rules") throw Error("配置表单类型与 HTTP 站点不匹配");
     return {source:block.source,rule:form.value,annotated:true};
   }
-  const { source, raw, rule, generated } = sourceRuleCandidate(entry, state.value!.rules);
+  const pools = sourceRulePools(entry, state.value!);
+  const { source, raw, rule, generated } = sourceRuleCandidate(entry, state.value!.rules, pools.ids);
+  const comments = readCommentedBlocks(raw)[0].comments.map(({offset, ...comment}) => comment);
   const parsed = await request<{rule: ProxyRule; content: string}>("/config-import/inspect", {
-    method: "POST", body: jsonBody({source, rules: [rule]}),
+    method: "POST", body: jsonBody({source, pools: pools.temporary, rules: [{...rule, enabled: !entry.disabled, comments}]}),
   });
   if (generated && ruleDirectives(parsed.content) !== ruleDirectives(raw)) {
     throw new UnsupportedFormError(entry.line, "此配置含规则表单无法完整还原的指令");
   }
-  return { source, rule: parsed.rule, annotated:false };
+  return { source, rule: parsed.rule, pools: pools.temporary, baseline: parsed.content, annotated:false };
 }
 const pendingSource = ref<SourceEntry>();
 function previewSource(entry: SourceEntry) {
   rulePreview.value = { name: entry.title, content: formSourceBlock(entry).raw, draft: !!state.value?.dirty };
 }
-async function changeSource(entry: SourceEntry, remove: boolean) {
-  const verb = remove ? "删除" : "停用";
+async function toggleSource(entry: SourceEntry, enabled: boolean) {
   if (busy.value || pendingSource.value) return;
-  if (!remove) pendingSource.value = entry;
+  pendingSource.value = entry;
   try {
-    const action = remove ? "删除此配置块" : "将此配置块转为未分组规则并停用";
-    if (!await ask(verb + "代理规则", "确定" + action + "（" + entry.title + "）吗？此操作会立即应用当前全部草稿。")) return;
-    let saved = false;
     await mutate(async () => {
-      if (remove) {
-        await request("/config-import/source-block", { method: "DELETE", body: jsonBody(formSourceBlock(entry).source) });
-      } else {
-        const { source, rule } = await inspectSource(entry);
-        await saveSourceRule(source, { ...rule, enabled: false });
-      }
-      saved = true;
-      await applyDraft(verb + "规则：" + entry.title, "规则已" + verb + "并应用");
+      const {source} = sourceBlock(entry);
+      const result = await request<ApplyResult>("/config-import/source-block/enabled", {
+        method: "POST", body: jsonBody({source, enabled}),
+      });
+      reportActivation(result);
     });
-    if (saved) await loadCore(true);
+    await loadCore(true);
   } finally { pendingSource.value = undefined; }
 }
-async function saveSourceRule(source: ReturnType<typeof sourceBlock>["source"], rule: ProxyRuleInput & {id?: string}) {
-  const payload = { source, rules: [rule] };
-  const expected = await request<string[]>("/config-import/preview", { method: "POST", body: jsonBody(payload) });
-  await request("/config-import/save", { method: "POST", body: jsonBody({ ...payload, expected }) });
+async function removeSource(entry: SourceEntry) {
+  if (busy.value || !await ask("删除代理规则", "确定删除此配置块（" + entry.title + "）吗？此操作会立即应用当前全部草稿。")) return;
+  let saved = false;
+  await mutate(async () => {
+    await request("/config-import/source-block", { method: "DELETE", body: jsonBody(formSourceBlock(entry).source) });
+    saved = true;
+    await applyDraft("删除规则：" + entry.title, "规则已删除并应用");
+  });
+  if (saved) await loadCore(true);
 }
 async function openSourceRule(entry: SourceEntry) {
   if (entry.file.name.endsWith(".stream")) {
@@ -818,11 +848,14 @@ async function openSourceRule(entry: SourceEntry) {
     if (form?.kind !== "streams") throw Error("此配置无法完整还原为 TCP/UDP 规则表单");
     streamEditor.value?.show(form.value, entry);
   } else {
-    const {source, rule, annotated} = await inspectSource(entry);
+    const inspected = await inspectSource(entry);
+    const {source, rule, annotated} = inspected;
     if (page.value !== "rules" || modal.value) return;
     openRule(rule);
+    sourcePreviewPools.value = inspected.pools ?? [];
     ruleSourceEntry.value = entry;
     annotatedHTTPSource.value = annotated;
+    sourceFormBaseline.value = inspected.baseline ?? "";
     sourceReplacement.value = source;
   }
   sourceEditorEntry.value = undefined;
@@ -864,8 +897,10 @@ async function openRuleParameters() {
 }
 function openRule(rule: ProxyRule | null = null) {
   sourceReplacement.value = undefined;
+  sourcePreviewPools.value = [];
   ruleSourceEntry.value = undefined;
   annotatedHTTPSource.value = false;
+  sourceFormBaseline.value = "";
   editingRule.value = rule;
   newRuleGroup.value = selectedGroup.value === "all" ? "" : selectedGroup.value;
   modal.value = "rule";
@@ -891,18 +926,21 @@ async function saveRule(value: ProxyRuleInput, applyAfter: boolean) {
     if (sourceReplacement.value) {
       const source = sourceReplacement.value;
       let replacement;
+      let nextBaseline = "";
       if (annotatedHTTPSource.value) {
         const preview = await request<{exported:string}>("/config-form/preview", {method:"POST",body:jsonBody({kind:"rules",id,value:{...value,id}})});
         replacement = replaceSourceRange(source,preview.exported.trimEnd());
       } else {
-        const [rendered] = await request<string[]>("/config-import/preview", {method:"POST",body:jsonBody({source,rules:[{...value,id}]})});
-        replacement = updateSourceBlock(source,rendered);
+        const [rendered] = await request<string[]>("/config-import/preview", {method:"POST",body:jsonBody({source,pools:sourcePreviewPools.value,rules:[{...value,id}]})});
+        nextBaseline = rendered;
+        replacement = updateSourceBlock(source,rendered,sourceFormBaseline.value);
       }
       const {content,end} = replacement;
       const file = await request<CustomConfig>("/custom-configs/" + encodeURIComponent(source.name), {
         method: "PUT", body: jsonBody({ name: source.name, content, expected_content: source.expected }),
       });
       sourceReplacement.value = { ...source, expected: file.content, end };
+      sourceFormBaseline.value = nextBaseline;
       if (ruleSourceEntry.value) {
         const entry = ruleSourceEntry.value;
         const index = sourceEntries([entry.file]).findIndex(item => item.start === entry.start);
@@ -939,7 +977,8 @@ async function createACME(value: ACMEInput) {
   const saved = await mutate(() => request('/acme', { method: 'POST', body: jsonBody(value) }));
   if (saved !== undefined) { modal.value = null; toast('ACME 任务已创建，将在后台申请证书', 'success'); }
 }
-function ask(title: string, message: string) {
+function ask(title: string, message: string, detail = "") {
+  confirmBox.detail = detail;
   confirmBox.title = title;
   confirmBox.message = message;
   confirmBox.open = true;
@@ -1353,7 +1392,7 @@ onBeforeUnmount(() => {
             :initial-minutes="errorScope.minutes" :initial-rule="errorScope.rule"
             @overview="overview = $event" @edit="openDashboardRule"
           />
-          <BackupPage v-else-if="page === 'backup'" :state="state" :busy="busy" @download="downloadBackup" @restore="restoreBackup" @apply="applyConfiguration" />
+          <BackupPage v-else-if="page === 'backup'" :state="state" :busy="busy" :install-recovery-warning="installRecoveryWarning" @download="downloadBackup" @restore="restoreBackup" @apply="applyConfiguration" />
           <GatewayRoutesPage v-else-if="page === 'gateway'" :routes="state.gateway_routes ?? []" @updated="updateGatewayRoute" :busy="busy" @refresh="loadCore(true)" />
           <template v-else-if="page === 'streams'">
             <StreamRulesPage ref="streamEditor" @import-config="importing=true" @export-config="(id,name)=>previewForm('streams',id,name)" @copy="copyProxyAddress"
@@ -1427,7 +1466,7 @@ onBeforeUnmount(() => {
               <button class="button ghost" :disabled="!hasRuleFilters" @click="resetRuleFilters">重置筛选</button>
               <span class="filter-count">{{ filteredRules.length + filteredSources.length }} / {{ state.rules.length + httpSources.length }} 条</span>
             </div>
-            <ConfigSources rule-editor :busy="busy || !!pendingSource" :pending="pendingSource" @preview="previewSource" @disable="changeSource($event, false)" @remove="changeSource($event, true)" @copy="copyProxyAddress" :entries="filteredSources" @edit="editHTTPSource" />
+            <ConfigSources rule-editor :busy="busy || !!pendingSource" :pending="pendingSource" @preview="previewSource" @toggle="toggleSource" @remove="removeSource" @copy="copyProxyAddress" :entries="filteredSources" @edit="editHTTPSource" />
             <RuleGroups ref="groupPanel" :groups="ruleGroups" :rules="state.rules" :certificates="state.certificates"
               :selected="selectedGroup" :busy="busy" :default-port="state.settings.default_http_port"
               :save="saveRuleGroup" :remove="deleteRuleGroup" @select="selectedGroup = $event" />
@@ -1628,7 +1667,7 @@ onBeforeUnmount(() => {
                   放弃草稿
                 </button>
                 <button
-                  v-if="state.dirty"
+                  v-if="state.dirty || installRecoveryWarning"
                   class="button primary small"
                   :disabled="busy"
                   :title="appliedConfigurationKnown ? '将当前草稿应用到 Nginx，并生成新的历史版本' : '首次应用当前配置，并创建第一个历史版本'"
@@ -1637,6 +1676,7 @@ onBeforeUnmount(() => {
                   <PhCheckCircle :size="14" aria-hidden="true" />{{ appliedConfigurationKnown || state.last_applied_at ? '保存并应用' : '初始化并应用' }}
                 </button>
               </header>
+              <div v-if="installRecoveryWarning" class="notice warning" role="alert">配置已保留，Nginx 未启动。修复后请手动应用：{{ installRecoveryWarning }}</div>
               <div v-if="state.last_apply_error" class="notice warning" role="alert">上次应用失败：{{ state.last_apply_error }}</div>
             </article>
             <article class="card section-gap">
@@ -1739,7 +1779,7 @@ onBeforeUnmount(() => {
                   <PhCheckCircle :size="14" aria-hidden="true" />保存并应用
                 </button>
                 <button v-if="selectedCustomConfig" class="button secondary small" :disabled="busy" @click="parameterEntry = { file: selectedCustomConfig, title: selectedCustomConfig.name }">编辑参数</button>
-                <button v-if="selectedCustomConfig" class="button ghost small" :disabled="busy" @click="openCustomConfig(selectedCustomConfig)">编辑源文件</button>
+                <button v-if="selectedCustomConfig" class="button secondary small" :disabled="busy" @click="openCustomConfig(selectedCustomConfig)">编辑源文件</button>
                 <button v-if="selectedCustomConfig" class="button danger-ghost small" :disabled="busy" @click="deleteCustomConfig(selectedCustomConfig)">删除自定义配置</button>
                 <button class="button secondary small" :disabled="busy" @click="openCustomConfig()"><PhPlusCircle :size="14" />新建自定义配置</button>
               </header>
@@ -1775,7 +1815,8 @@ onBeforeUnmount(() => {
           <template v-else>
             <RuntimeSettingsForm ref="settingsEditor" @import-config="importing=true" @export-config="(id,name)=>previewForm('settings',id,name)"
               :menus="platformPages"
-              :settings="state.settings"
+              :settings="state.settings" :custom-configs="state.custom_configs ?? []"
+              :can-edit-sources="menuEnabled('config')" @edit-source="openCustomConfig" @migrate-map="migrateMap"
               :busy="busy"
               :dirty="state.dirty"
               @save="saveSettings"
@@ -1799,7 +1840,7 @@ onBeforeUnmount(() => {
   <div v-if="customConfigOpen" class="modal-backdrop" @mousedown.self="!busy && (customConfigOpen = false)">
     <section class="modal custom-config-modal" role="dialog" aria-modal="true" aria-labelledby="custom-config-title">
       <header class="modal-header">
-        <div><h2 id="custom-config-title">{{ customConfigOriginal ? '编辑自定义配置' : '新建自定义配置' }}</h2><p>{{ customConfigOriginal || keepCustomFile ? "保存后可校验并应用。" : "可完整转换的配置将保存为表单规则，其余按原文保存。" }}</p></div>
+        <div><h2 id="custom-config-title">{{ customConfigOriginal ? '编辑自定义配置' : '新建自定义配置' }}</h2><p>{{ customConfigOriginal ? "保存后可校验并应用。" : keepCustomFile ? "可完整转换的 HTTP Map 会存入全局设置，其余按原文保存。" : "可转换的 HTTP Map 存入全局设置，代理规则存为表单，其余按原文保存。" }}</p></div>
         <button class="icon-button modal-close" aria-label="关闭" :disabled="busy" @click="customConfigOpen = false"><PhX :size="20" /></button>
       </header>
       <form class="modal-body custom-config-form" @submit.prevent="saveCustomConfig">
@@ -1865,7 +1906,7 @@ onBeforeUnmount(() => {
           :initial-group="newRuleGroup"
           :settings="state!.settings"
           :certificates="state!.certificates"
-          :upstream-pools="state!.upstream_pools"
+          :upstream-pools="[...state!.upstream_pools, ...sourcePreviewPools]"
           :rate-limits-enabled="menuEnabled('rate-limits')"
           :rate-limit-policies="state!.rate_limit_policies"
           :manage-auth-profiles="menuEnabled('auth-profiles')"
@@ -1942,6 +1983,7 @@ onBeforeUnmount(() => {
           <p>{{ confirmBox.message }}</p>
         </div>
       </header>
+      <pre v-if="confirmBox.detail" class="code-view map-confirm-source">{{ confirmBox.detail }}</pre>
       <footer class="modal-footer">
         <button class="button ghost" @click="answerConfirm(false)">取消</button
         ><button class="button danger" @click="answerConfirm(true)">
@@ -1951,6 +1993,11 @@ onBeforeUnmount(() => {
     </section>
   </div>
   <div class="toast-region" aria-live="assertive">
+    <section v-if="mapNotice" class="toast conflict-notice" aria-label="Map 导入结果">
+      <header><strong>Map 导入结果</strong><button type="button" aria-label="关闭导入结果" @click="mapNotice = undefined">×</button></header>
+      <p v-if="mapNotice.moved?.length">已存入全局设置：{{ mapNotice.moved.join("、") }}</p>
+      <ul><li v-for="warning in mapNotice.warnings" :key="warning">{{ warning }}</li></ul>
+    </section>
     <section v-if="conflictNotice" class="toast conflict-notice" aria-label="域名冲突">
       <header><strong>{{ conflictNotice.message }}，有域名冲突</strong>
         <button type="button" aria-label="关闭域名冲突提示" @click="conflictNotice = undefined">×</button>

@@ -26,7 +26,7 @@ function fail(line: number, reason: string): never {
 
 // Keep file offsets for opening the original block. Only unquoted delimiters
 // end directives; variable braces, escapes and comments are part of the lexer.
-export function parseConfig(source: string, firstLine = 1, onComment?: (offset: number, line: number) => void): Directive[] {
+export function parseConfig(source: string, firstLine = 1, onComment?: (offset: number, line: number, depth: number) => void): Directive[] {
   if (source.length > 1048576) throw new Error("配置不能超过 1 MB");
   const root: Directive[] = [],
     stack: Directive[][] = [root];
@@ -59,7 +59,7 @@ export function parseConfig(source: string, firstLine = 1, onComment?: (offset: 
     const variableBrace = afterDollar && c === "{";
     afterDollar = false;
     if (!quote && c === "#" && !active) {
-      onComment?.(i, line);
+      onComment?.(i, line, stack.length - 1);
       while (i + 1 < source.length && source[i + 1] !== "\n") i++;
       continue;
     }
@@ -153,6 +153,25 @@ export function formatDirectiveArguments(values: string[], separator = " "): str
     ? value : '"' + value.replace(/["\\]/g, "\\$&") + '"').join(separator);
 }
 
+export function customMapDefinitions(files: CustomConfig[]) {
+  const maps: { file: CustomConfig; scope: string; source: string; variable: string; line: number; start: number }[] = [];
+  const unreadable: CustomConfig[] = [];
+  for (const file of files) {
+    try {
+      for (const node of parseConfig(file.content)) {
+        const [name, source, variable] = node.words;
+        if (name === "map" && node.children && node.words.length === 3) {
+          maps.push({ file, scope: file.name.endsWith(".stream") ? "Stream 全局" : "HTTP 全局",
+            source, variable, line: node.line, start: node.start });
+        }
+      }
+    } catch {
+      unreadable.push(file);
+    }
+  }
+  return { maps, unreadable };
+}
+
 export interface SourceEntry {
   file: CustomConfig;
   line: number;
@@ -160,19 +179,37 @@ export interface SourceEntry {
   title: string;
   entrances: string[];
   targets: string[];
+  summaryTargets: string[];
+  staticPath?: string;
   listeners: string[];
   routes: string[];
+  disabled?: boolean;
   protocols: string[];
   error?: string;
 }
 const upstreamPassDirectives = new Set(["proxy_pass", "grpc_pass", "fastcgi_pass", "uwsgi_pass", "scgi_pass", "memcached_pass"]);
 
+function rootLocation(server: Directive[]): Directive | undefined {
+  const locations = server.filter(node => node.words[0] === "location" && node.children && node.words.at(-1) === "/");
+  return locations.find(node => node.words[1] === "=")
+    ?? locations.find(node => node.words.length === 2 || node.words[1] === "^~");
+}
+
+function rootStaticPath(server: Directive[], directives: Directive[]): string | undefined {
+  if (directives.some(node => upstreamPassDirectives.has(node.words[0]) || ["return", "stub_status"].includes(node.words[0]))) {
+    return undefined;
+  }
+  return directives.find(node => ["root", "alias"].includes(node.words[0]))?.words[1]
+    ?? server.find(node => node.words[0] === "root")?.words[1];
+}
+
 export function sourceEntries(files: CustomConfig[]): SourceEntry[] {
   return files.flatMap((file) => {
     const entries: SourceEntry[] = [];
     try {
-      for (const block of parseConfig(file.content)) {
-        if (block.words[0] !== "server" || !block.children) continue;
+      const disabled = new Set(file.disabled_servers);
+      const servers = parseConfig(file.content).filter((node): node is Directive & {children: Directive[]} => node.words.length === 1 && node.words[0] === "server" && !!node.children);
+      for (const [index, block] of servers.entries()) {
         const values = (name: string) =>
           block
             .children!.filter((n) => n.words[0] === name)
@@ -183,13 +220,13 @@ export function sourceEntries(files: CustomConfig[]): SourceEntry[] {
           .filter((node) => node.words[0] === "server_name")
           .flatMap((node) => node.words.slice(1));
         const targets = new Set<string>();
-        const routes: {path: string; targets: Set<string>}[] = [];
+        const routes: {location: Directive; targets: Set<string>}[] = [];
         function collectRoutes(nodes: Directive[], route?: Set<string>) {
           for (const node of nodes) {
             const name = node.words[0];
             if (name === "location" && node.children) {
               const locationTargets = new Set<string>();
-              routes.push({path: node.words.join(" "), targets: locationTargets});
+              routes.push({location: node, targets: locationTargets});
               collectRoutes(node.children, locationTargets);
             } else if ((name === "if" || name === "limit_except") && node.children) {
               collectRoutes(node.children, route);
@@ -200,6 +237,9 @@ export function sourceEntries(files: CustomConfig[]): SourceEntry[] {
           }
         }
         collectRoutes(block.children);
+        const showRoot = !stream && !block.children.some(node => node.words[0] === "return");
+        const root = showRoot ? rootLocation(block.children) : undefined;
+        const summaryTargets = stream ? targets : routes.find(route => route.location === root)?.targets;
         const entrances = new Set<string>();
         for (const listen of listens) {
           const [address, ...options] = listen.split(/\s+/);
@@ -216,11 +256,14 @@ export function sourceEntries(files: CustomConfig[]): SourceEntry[] {
           file,
           line: block.line,
           start: block.start,
+          disabled: disabled.has(index),
           title: values("server_name").join(" ") || file.name,
           entrances: [...entrances],
           targets: [...targets],
+          summaryTargets: [...(summaryTargets ?? [])],
+          staticPath: showRoot ? rootStaticPath(block.children, root?.children ?? []) : undefined,
           listeners: listens,
-          routes: routes.map(route => [route.path, ...route.targets].join(" → ")),
+          routes: routes.map(route => [route.location.words.join(" "), ...route.targets].join(" → ")),
           protocols: (listens.length ? listens : [""]).map((v) =>
             stream
               ? /\budp\b/.test(v)
@@ -238,7 +281,7 @@ export function sourceEntries(files: CustomConfig[]): SourceEntry[] {
         line: e instanceof ConfigLineError ? e.line : 1,
         start: 0,
         title: file.name,
-        entrances: [], targets: [], listeners: [], routes: [],
+        entrances: [], targets: [], summaryTargets: [], listeners: [], routes: [],
         protocols: [],
         error: (e as Error).message,
       });
@@ -263,9 +306,9 @@ export interface Parameter {
   original: string;
   value: string;
 }
-export function parameterGroups(entry: { file: CustomConfig; start?: number }) {
+export function parameterGroups(entry: { file: CustomConfig; start?: number }, firstLine = 1) {
   const source = entry.file.content;
-  const roots = parseConfig(source);
+  const roots = parseConfig(source, firstLine);
   const groups: { title: string; line: number; fields: Parameter[] }[] = [];
   const dataBlocks = new Set(["map", "geo", "types", "split_clients"]);
   function field(node: Directive, dataRow: boolean): Parameter {
@@ -288,7 +331,7 @@ export function parameterGroups(entry: { file: CustomConfig; start?: number }) {
         fields.push(field(node, dataRow));
       }
     }
-    if (fields.length) groups.push({ title: path.join(" › ") || "文件指令", line: block?.line ?? 1, fields });
+    if (fields.length) groups.push({ title: path.join(" › ") || "文件指令", line: block?.line ?? firstLine, fields });
     for (const child of nodes) {
       if (child.children) visit(child.children, [...path, child.words.join(" ")], child);
     }
@@ -324,9 +367,9 @@ export function matchSource(
   enabled: string,
 ) {
   return (
-    enabled !== "disabled" &&
+    (enabled === "all" || (enabled === "disabled") === !!entry.disabled) &&
     (protocol === "all" || entry.protocols.includes(protocol)) &&
-    [entry.file.name, entry.title, ...entry.entrances, ...entry.targets, ...entry.listeners, ...entry.routes, entry.error]
+    [entry.file.name, entry.title, ...entry.entrances, ...entry.targets, entry.staticPath, ...entry.listeners, ...entry.routes, entry.error]
       .join(" ")
       .toLowerCase()
       .includes(search.trim().toLowerCase())
@@ -405,18 +448,30 @@ function convertLocation(node: Directive, pools: ReadonlyMap<string, string>, st
         upstream_host:address[2].replace(/^\[|\]$/g,""),upstream_port:Number(address[3] || 0),upstream_pool_id:pool || ""});
     } else unsupported(handler);
   } else if (staticRoot) Object.assign(settings, {backend_type:"static", static_path:staticRoot, static_alias:localRoot?.words[0] === "alias", index_files:indexFiles});
+  else if (preservePoolNames && node.children.some(d => d.words[0] === "deny" || d.words[0] === "allow")) settings.backend_type = "access";
   else unsupported(node);
   const dav = node.children.find(d => d.words[0] === "dav_methods");
   if (dav) settings.dav = {enabled: true, methods: dav.words.slice(1), create_full_put_path: false, min_delete_depth: 0};
   const hasSubFilter = node.children.some(d => d.words[0] === "sub_filter");
   if (hasSubFilter) settings.sub_filter_once = true;
   const params: string[] = [];
+  const gatewayValues: NonNullable<LocationSettings["gateway_params"]> = [];
   const seen = new Set<string>();
   for (const d of node.children) {
     const [name, value] = d.words;
     if (d === handler && !isProxy) continue;
+    if (preservePoolNames && name === "if" && !settings.conditional_return && d.children?.length === 1) {
+      const variable = /^\((\$[a-zA-Z_]\w*)$/.exec(d.words[1] ?? "")?.[1];
+      const ret = d.children[0];
+      if (!variable || d.words.length !== 4 || d.words[2] !== "=" || !/^[A-Za-z0-9_.-]+\)$/.test(d.words[3]) ||
+          ret.words[0] !== "return" || ret.children || ret.words.length !== 3 || !/^[2-5]\d{2}$/.test(ret.words[1]) || (handler && d.start > handler.start)) unsupported(d);
+      settings.conditional_return = {variable, equals:d.words[3].slice(0,-1), code:Number(ret.words[1]), text:ret.words[2]};
+      continue;
+    }
     if (!d.children && name === settings.backend_type + "_param" && ["fastcgi","uwsgi","scgi"].includes(settings.backend_type ?? "")) {
-      params.push(d.words.slice(1).join(" ")); continue;
+      if (d.words.length !== 3) unsupported(d);
+      params.push(d.words.slice(1).join(" "));
+      gatewayValues.push({name:d.words[1], value:d.words[2], always:false}); continue;
     }
     if (!d.children && settings.backend_type === "memcached" && d.words.join(" ") === "set $memcached_key $uri" && !seen.has("memcached_key")) { seen.add("memcached_key"); continue; }
     if (!d.children && (name === "allow" || name === "deny") && d.words.length === 2) {
@@ -485,7 +540,10 @@ function convertLocation(node: Directive, pools: ReadonlyMap<string, string>, st
     }
     if (d.words.length !== 2) unsupported(d);
     seen.add(name);
-    if (name === "autoindex" && settings.backend_type === "static" && ["on","off"].includes(value)) settings.autoindex = value === "on";
+    if (preservePoolNames && name === "default_type") settings.default_type = value;
+    else if (preservePoolNames && name === "limit_req" && /^zone=[A-Za-z_]\w*$/.test(value)) settings.limit_req_zone = value.slice(5);
+    else if (preservePoolNames && name === "limit_req_status" && /^[45]\d{2}$/.test(value)) settings.limit_req_status = Number(value);
+    else if (name === "autoindex" && settings.backend_type === "static" && ["on","off"].includes(value)) settings.autoindex = value === "on";
     else if (name === "ssi" && ["on","off"].includes(value)) settings.ssi = value === "on";
     else if (name === "sub_filter_once" && hasSubFilter && ["on","off"].includes(value)) settings.sub_filter_once = value === "on";
     else if (settings.dav && name === "create_full_put_path" && ["on","off"].includes(value)) settings.dav.create_full_put_path = value === "on";
@@ -569,7 +627,8 @@ function convertLocation(node: Directive, pools: ReadonlyMap<string, string>, st
     if (originalHost) settings.proxy_redirect = {pool_id: settings.upstream_pool_id, original_host: originalHost};
   }
   const defaults = gatewayParams[settings.backend_type ?? ""];
-  if (defaults && (params.length !== defaults.length || params.some((p,i) => p !== defaults[i]))) unsupported(node);
+  if (defaults && preservePoolNames) settings.gateway_params = gatewayValues;
+  else if (defaults && (params.length !== defaults.length || params.some((p,i) => p !== defaults[i]))) unsupported(node);
   if (settings.backend_type === "memcached" && !seen.has("memcached_key")) unsupported(node);
   if (settings.basic_auth_file && !settings.basic_auth) unsupported(node);
   if (settings.upstream_scheme === "https" && isProxy && settings.proxy_ssl_server_name === undefined)
@@ -606,6 +665,7 @@ export function importBlocks(source: string, target: string, firstLine = 1, pool
     let port = 0,
       domains: string[] = [];
     const families = new Set<string>();
+    let listenIPv4 = "", listenIPv6 = "", defaultType = "";
     const paths: Directive[] = [];
     let legacyHTTP2: boolean | undefined;
     let tls: boolean | undefined, catchAll: boolean | undefined, http2 = false, cert = "", key = "", tracking = "", redirectPort = 0;
@@ -615,6 +675,7 @@ export function importBlocks(source: string, target: string, firstLine = 1, pool
       if (name === "location") paths.push(d);
       else if (d.children) unsupported(d);
       else if (name === "set" && d.words.length === 3 && value === "$fnproxy_rule_id" && !tracking && /^[a-f0-9]{12,64}$/.test(d.words[2])) tracking = d.words[2];
+      else if (preserveOmissions && name === "default_type" && !defaultType && d.words.length === 2) defaultType = value;
       else if (name === "http2" && value === "on" && d.words.length === 2 && !http2) http2 = true;
       else if (name === "ssl_certificate" && !cert && d.words.length === 2) cert = value;
       else if (name === "ssl_certificate_key" && !key && d.words.length === 2) key = value;
@@ -629,9 +690,13 @@ export function importBlocks(source: string, target: string, firstLine = 1, pool
         legacyHTTP2 = listenHTTP2;
         if ((tls !== undefined && tls !== secure) || (catchAll !== undefined && catchAll !== fallback)) unsupported(d);
         tls = secure; catchAll = fallback;
-        const address = /^(?:(\*|0\.0\.0\.0|\[::\]):)?([1-9]\d*)$/.exec(value);
+        const address = (preserveOmissions
+          ? /^(?:(\*|[0-9.]+|\[[a-fA-F0-9:.]+\]):)?([1-9]\d*)$/
+          : /^(?:(\*|0\.0\.0\.0|\[::\]):)?([1-9]\d*)$/).exec(value);
         if (!address) unsupported(d);
-        const family = address[1] === "[::]" ? "ipv6" : "ipv4";
+        const family = address[1]?.startsWith("[") ? "ipv6" : "ipv4";
+        if (family === "ipv6") listenIPv6 = address[1].slice(1,-1);
+        else if (address[1] && address[1] !== "*") listenIPv4 = address[1];
         if (families.has(family) || (port && port !== Number(address[2]))) unsupported(d);
         families.add(family);
         port = Number(address[2]);
@@ -653,7 +718,7 @@ export function importBlocks(source: string, target: string, firstLine = 1, pool
     }
     http2 ||= !!legacyHTTP2;
     const certID = cert.match(/\/([a-f0-9]{12,64})\/fullchain\.pem$/)?.[1];
-    if (tls ? !certID || key !== cert.replace(/fullchain\.pem$/, "privkey.pem") : !!(cert || key || http2))
+    if (tls ? !certID || key !== cert.replace(/fullchain\.pem$/, "privkey.pem") : !!(cert || key || (http2 && !preserveOmissions)))
       throw new UnsupportedFormError(block.line, "HTTPS 规则需要目标机已导入的证书和匹配的私钥路径");
     if (catchAll && domains.join(" ") !== "_") throw new UnsupportedFormError(block.line, "默认站点域名无法完整还原");
     const locations = paths.map(path => convertLocation(path, pools, staticRoot, indexFiles, preserveOmissions));
@@ -683,6 +748,8 @@ export function importBlocks(source: string, target: string, firstLine = 1, pool
       redirect_https_port: redirectPort || 443, name: domains[0],
       domains: catchAll ? ["*"] : domains,
       listen_port: port,
+      ...(listenIPv4 && {listen_ipv4:listenIPv4}), ...(listenIPv6 && {listen_ipv6:listenIPv6}),
+      ...(defaultType && {default_type:defaultType}), ...(!tls && http2 && {cleartext_http2:true}),
       listen_type: families.size === 2 ? "dual" : families.has("ipv6") ? "ipv6" : "ipv4",
       ...(bodyLimit ?? { client_max_body_mb: 1, ...(preserveOmissions && { inherit_nginx_body_size: true }) }),
       connect_timeout_seconds: 60, read_timeout_seconds: 60, send_timeout_seconds: 60,
@@ -711,10 +778,32 @@ export function sourceBlock(entry: SourceEntry) {
   const file = entry.file;
   const block = parseConfig(file.content).find(node => node.start === entry.start && node.words[0] === "server");
   if (!block?.children) throw new Error("请选择 HTTP server 块");
-  const raw = file.content.slice(block.start, block.end);
+  const end = block.end;
+  const raw = file.content.slice(entry.start, end);
   const bytes = new TextEncoder();
-  const source = { name: file.name, expected: file.content, start: bytes.encode(file.content.slice(0, block.start)).length, end: bytes.encode(file.content.slice(0, block.end)).length };
+  const source = { name: file.name, expected: file.content, start: bytes.encode(file.content.slice(0, entry.start)).length, end: bytes.encode(file.content.slice(0, end)).length };
   return { raw, source, nodes: block.children };
+}
+
+// Keep parameter edits attached to the same server when returning from whole-file editing.
+export function locateEditedSite(previous: SourceEntry, content: string): SourceEntry {
+  const original = previous.file.content;
+  if (content === original) return previous;
+  const sites = sourceEntries([{...previous.file, content}]);
+  const error = sites.find(site => site.error);
+  if (error) throw new Error(error.error);
+
+  // Only the selected block changed (including a rename).
+  const atStart = sites.find(site => site.start === previous.start);
+  if (atStart && content.slice(0, atStart.start) === original.slice(0, previous.start)) {
+    const blockEnd = (site: SourceEntry) => site.start + sourceBlock(site).raw.length;
+    if (content.slice(blockEnd(atStart)) === original.slice(blockEnd(previous))) return {...atStart, disabled: previous.disabled};
+  }
+  const sameName = sites.filter(site => site.title === previous.title);
+  if (sameName.length === 1 && sourceEntries([previous.file]).filter(site => site.title === previous.title).length === 1) {
+    return {...sameName[0], disabled: previous.disabled};
+  }
+  throw new Error("无法在修改后的文件中唯一定位此站点，请在源码中继续编辑。");
 }
 
 // A versioned export comment belongs to the immediately following server only.
@@ -745,24 +834,61 @@ export function replaceSourceRange(source: ReturnType<typeof sourceBlock>["sourc
 }
 
 // Source ranges use UTF-8 offsets to match the server's optimistic concurrency check.
-export function updateSourceBlock(source: ReturnType<typeof sourceBlock>["source"], rendered: string) {
+// Apply field edits at their original positions when the generated structure stays the same.
+function patchSourceFields(original: string, before: string, after: string): string | undefined {
+  const edits: {start:number; end:number; text:string}[] = [];
+  function visit(old: Directive[], next: Directive[], source: Directive[]): boolean {
+    if (old.length !== next.length) return false;
+    const used = new Set<Directive>();
+    for (let i = 0; i < old.length; i++) {
+      const a = old[i], b = next[i], name = a.words[0];
+      if (name !== b.words[0] || !!a.children !== !!b.children) return false;
+      const sameWords = (x: Directive,y: Directive) => x.words.length === y.words.length && x.words.every((word,k) => word === y.words[k]);
+      const candidates = source.filter(n => !used.has(n) && n.words[0] === name);
+      const target = candidates.find(n => sameWords(n,a)) ?? (candidates.length === 1 ? candidates[0] : undefined);
+      if (target) used.add(target);
+      if (!sameWords(a,b)) {
+        if (!target || !sameWords(target,a) || name === "location" || !a.words.slice(1).length || !b.words.slice(1).length) return false;
+        edits.push({start:target.argsStart,end:target.argsEnd,text:after.slice(b.argsStart,b.argsEnd)});
+      }
+      if (a.children && b.children && !visit(a.children,b.children,target?.children ?? [])) return false;
+    }
+    return true;
+  }
+  if (!visit(parseConfig(before),parseConfig(after),parseConfig(original))) return;
+  for (const edit of edits.sort((a,b) => b.start-a.start)) original = original.slice(0,edit.start)+edit.text+original.slice(edit.end);
+  return original;
+}
+export function updateSourceBlock(source: ReturnType<typeof sourceBlock>["source"], rendered: string, baseline?: string) {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   const bytes = encoder.encode(source.expected);
   const original = decoder.decode(bytes.subarray(source.start, source.end));
+  if (baseline) {
+    const patched = patchSourceFields(original,baseline,rendered);
+    if (patched !== undefined) return replaceSourceRange(source,patched);
+  }
   const tracking = parseConfig(original)[0].children?.find(n => n.words[0] === "set" && n.words[1] === "$fnproxy_rule_id");
-  const trackingLine = tracking ? "    " + original.slice(tracking.start, tracking.end) + "\n" : "";
-  const block = rendered.trimEnd().replace(/^    set \$fnproxy_rule_id [^;]+;\n/m, () => trackingLine);
+  // Change only the generated tracking directive. Its line can now also
+  // carry a user's inline comment, which must survive the replacement.
+  let block = rendered.trimEnd();
+  const generated = parseConfig(block)[0]?.children?.find(n => n.words[0] === "set" && n.words[1] === "$fnproxy_rule_id");
+  if (generated) {
+    const from = block.lastIndexOf("\n", generated.start - 1) + 1;
+    if (!tracking && /^\s*$/.test(block.slice(from, generated.start)) && block[generated.end] === "\n")
+      block = block.slice(0, from) + block.slice(generated.end + 1);
+    else
+      block = block.slice(0, generated.start) + (tracking ? original.slice(tracking.start, tracking.end) : "") + block.slice(generated.end);
+  }
   return replaceSourceRange(source, block);
 }
 
-export function sourceRuleCandidate(entry: SourceEntry, rules: import("./types").ProxyRule[]) {
+export function sourceRuleCandidate(entry: SourceEntry, rules: import("./types").ProxyRule[], pools: ReadonlyMap<string, string> = new Map()) {
   const { raw, source, nodes } = sourceBlock(entry);
-  if (raw.includes("#")) throw new UnsupportedFormError(entry.line + raw.slice(0, raw.indexOf("#")).split("\n").length - 1, "配置块含注释或特殊字符，请编辑源文件以保留原文");
   const args = (name: string) => nodes.find(n => n.words[0] === name)?.words.slice(1) ?? [];
   const originalID = nodes.find(n => n.words[0] === "set" && n.words[1] === "$fnproxy_rule_id")?.words[2];
   if (!originalID) {
-    const candidate = importBlocks(raw, "", entry.line).rules?.[0];
+    const candidate = importBlocks(raw, "", entry.line, pools, true).rules?.[0];
     if (!candidate) throw new Error("无法还原为代理规则");
     return { source, raw, rule: candidate, generated: false };
   }
@@ -772,8 +898,8 @@ export function sourceRuleCandidate(entry: SourceEntry, rules: import("./types")
     const offset = entry.start!;
     const withoutTracking = raw.slice(0, tracking.start - offset) + raw.slice(tracking.start - offset, tracking.end - offset).replace(/[^\n]/g, " ") + raw.slice(tracking.end - offset);
     try {
-      const candidate = importBlocks(withoutTracking, "", entry.line).rules?.[0];
-      if (candidate) return { source, raw, rule: candidate, generated: true };
+      const candidate = importBlocks(withoutTracking, "", entry.line, pools, true).rules?.[0];
+      if (candidate) return { source, raw, rule: candidate, generated: false };
     } catch {
       // TLS and other managed directives can still be restored from the original rule below.
     }

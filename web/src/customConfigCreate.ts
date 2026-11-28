@@ -1,11 +1,11 @@
 import { APIError, jsonBody, request } from "./api";
 import type { ConfigForm } from "./configForm";
-import { ConfigLineError, importBlocks, parseConfig } from "./nginxConfig";
+import { ConfigLineError, importBlocks, parseConfig, type SourceEntry } from "./nginxConfig";
 import { parseQuantity } from "./nginxQuantity";
 import { managedPoolName, rawFormEquivalent, rawPool, rawStream } from "./rawConfigForm";
 import { readCommentedBlocks } from "./configComments";
 import { namedPool } from "./configImport";
-import type { ConfigComment, CustomConfig, ProxyRule, State, StreamRule, UpstreamPool } from "./types";
+import type { ConfigComment, CustomConfig, MapImportResult, ProxyRule, State, StreamRule, UpstreamPool } from "./types";
 
 type Block = ReturnType<typeof parseConfig>[number];
 type HTTPRule = (NonNullable<ReturnType<typeof importBlocks>["rules"]>[number] | ProxyRule) & {comments?: ConfigComment[]};
@@ -86,6 +86,38 @@ async function previewBatch(draft: RuleBatch, nodes: Block[]) {
     }
     throw new ConfigLineError(nodes[first].line, reason);
   }
+}
+
+// Existing source files may refer to named upstreams outside the managed
+// pool list. Supply those definitions only while rendering the edited site.
+export function sourceRulePools(entry: SourceEntry, state: State) {
+  const wanted = new Set(entry.targets.map(value => /^(?:[a-z]+:\/\/)?([\w.-]+)(?:\/|$)/i.exec(value)?.[1]?.toLowerCase()).filter(Boolean));
+  const temporary: UpstreamPool[] = [];
+  const labels = new Set(state.upstream_pools.map(pool => pool.name.toLowerCase()));
+  const ids = new Map(state.upstream_pools.filter(p => p.protocol === "http").map(p => [(p.nginx_name || "fnproxy_up_" + p.id).toLowerCase(), p.id]));
+  for (const file of state.custom_configs ?? []) {
+    if (!file.name.endsWith(".conf") || !wanted.size) continue;
+    let nodes: Block[];
+    try { nodes = parseConfig(file.content); }
+    catch { continue; }
+    for (const node of nodes) {
+      if (node.words[0] !== "upstream") continue;
+      const name = node.words[1];
+      if (!name || !wanted.has(name.toLowerCase())) continue;
+      if (ids.has(name.toLowerCase())) throw Error(`转发服务组 ${name} 有重复定义，请检查源文件`);
+      const pool = {...namedPool(file.content, node, "http").form.value, nginx_name: name};
+      // The source upstream and a managed pool can share a UI label while
+      // referring to different Nginx upstreams. Disambiguate only the preview.
+      for (let n = 1; labels.has(pool.name.toLowerCase()); n++) {
+        const suffix = n === 1 ? "（源文件）" : `（源文件 ${n}）`;
+        pool.name = name.slice(0, 80 - suffix.length) + suffix;
+      }
+      labels.add(pool.name.toLowerCase());
+      temporary.push(pool);
+      ids.set(name.toLowerCase(), pool.id);
+    }
+  }
+  return {ids, temporary};
 }
 
 async function previewFile(file: CustomConfig, state: State) {
@@ -182,8 +214,8 @@ export async function createCustomConfig(file: CustomConfig, state: State) {
     preview = await previewFile(file, state);
   } catch (e) {
     if (!(e instanceof ConfigLineError)) throw e;
-    const saved = await request<CustomConfig>("/custom-configs", {method: "POST", body: jsonBody(file)});
-    return {kind: "file" as const, name: saved.name, reason: e.message};
+    const saved = await request<MapImportResult>("/custom-configs", {method: "POST", body: jsonBody(file)});
+    return {kind: "file" as const, name: saved.name, reason: saved.moved?.length || saved.warnings?.length ? "" : e.message, mapResult: saved};
   }
   await request("/config-import/save", {method: "POST", body: jsonBody(preview)});
   return {kind: "rules" as const, count: preview.rules.length + preview.streams.length, pools: preview.pools.length};
