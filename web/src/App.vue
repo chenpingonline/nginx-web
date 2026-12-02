@@ -216,6 +216,15 @@ const incompatiblePorts = computed(() => {
   return items;
 });
 const installRecoveryWarning = computed(() => overview.value?.install_recovery_warning ?? "");
+const pausedPathsByRule = computed(() => {
+  const labels = new Map<string, string[]>();
+  for (const item of overview.value?.paused_static_paths ?? []) {
+    const paths = labels.get(item.rule_id) ?? [];
+    paths.push(`${item.path} · ${item.status}`);
+    labels.set(item.rule_id, paths);
+  }
+  return labels;
+});
 const appliedConfigurationKnown = computed(() => overview.value?.applied_known ?? false);
 const restoredRevision = computed(() => state.value?.dirty && state.value.draft_revision_id
   ? revisions.value.find(item => item.id === state.value!.draft_revision_id) : undefined);
@@ -1491,6 +1500,7 @@ onBeforeUnmount(() => {
                       </td>
                       <td>
                         <div class="rule-name rule-cell-text" :title="rule.name">{{ rule.name }}</div>
+                        <div v-for="label in pausedPathsByRule.get(rule.id)" :key="label" class="rule-cell-text" :title="label">{{ label }}</div>
                       </td>
                       <td>
                         <ProxyAddress v-for="domain in rule.domains" :key="domain" :value="formatRuleEntry(rule, domain)" entry
@@ -1667,7 +1677,7 @@ onBeforeUnmount(() => {
                   放弃草稿
                 </button>
                 <button
-                  v-if="state.dirty || installRecoveryWarning"
+                  v-if="state.dirty || installRecoveryWarning || pausedPathsByRule.size"
                   class="button primary small"
                   :disabled="busy"
                   :title="appliedConfigurationKnown ? '将当前草稿应用到 Nginx，并生成新的历史版本' : '首次应用当前配置，并创建第一个历史版本'"

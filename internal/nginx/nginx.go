@@ -206,24 +206,43 @@ func (m *Manager) ReopenLogs() error {
 func (m *Manager) Prepare(state State) (ApplyResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.installStateUnlocked(state, false)
+	return m.installStateUnlocked(state, false, nil)
 }
 
 func (m *Manager) Apply(state State) (ApplyResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.installStateUnlocked(state, true)
+	return m.installStateUnlocked(state, true, nil)
+}
+
+// RestoreBaseline revalidates fnOS grants before installing a previous activation.
+func (m *Manager) RestoreBaseline(state State, activate bool) (ApplyResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if os.Getenv("FNPROXY_MODE") == "standalone" {
+		return m.installStateUnlocked(state, activate, nil)
+	}
+	var paused []pathsecurity.PausedStaticPath
+	return m.installStateUnlocked(state, activate, &paused)
+}
+
+const pausedStaticFile = ".paused-static.json"
+
+func (m *Manager) PausedStaticPaths() []pathsecurity.PausedStaticPath {
+	var paths []pathsecurity.PausedStaticPath
+	raw, err := os.ReadFile(filepath.Join(m.paths.NginxConfD, pausedStaticFile))
+	if err == nil {
+		_ = json.Unmarshal(raw, &paths)
+	}
+	return paths
 }
 
 // TestState checks an isolated candidate without installing it.
 func (m *Manager) TestState(state State) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.testStateUnlocked(state)
-}
-
-func (m *Manager) testStateUnlocked(state State) (string, error) {
-	return m.checkCandidate(state, nil)
+	state = domain.CloneState(state)
+	return m.checkCandidate(&state, nil, nil)
 }
 
 // SourceWarnings checks the saved draft, including drafts never applied on this device.
@@ -241,7 +260,8 @@ func (m *Manager) matchingNameWarnings(state State, matches func(serverSource) b
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	warnings := []string{}
-	_, err := m.checkCandidate(state, func(output, master, confD string) {
+	state = domain.CloneState(state)
+	_, err := m.checkCandidate(&state, nil, func(output, master, confD string) {
 		for _, conflict := range diagnoseNames(output, master, confD, state.Rules) {
 			if conflict.winner.file == "" {
 				warnings = append(warnings, conflict.message+"尚无法判断是否涉及当前配置块。")
@@ -253,16 +273,21 @@ func (m *Manager) matchingNameWarnings(state State, matches func(serverSource) b
 	return warnings, err
 }
 
-func (m *Manager) checkCandidate(state State, inspect func(output, master, confD string)) (string, error) {
-	state = domain.CloneState(state)
-	if err := domain.ValidateRuntimePorts(state); err != nil {
+func (m *Manager) checkCandidate(state *State, paused *[]pathsecurity.PausedStaticPath, inspect func(output, master, confD string)) (string, error) {
+	if err := domain.ValidateRuntimePorts(*state); err != nil {
 		return "", err
 	}
-	if err := domain.ValidateState(state); err != nil {
+	if err := domain.ValidateState(*state); err != nil {
 		return "", err
 	}
-	if err := pathsecurity.ValidateState(state); err != nil {
-		return "", &ConfigurationBlockedError{Err: err}
+	var pathErr error
+	if paused == nil {
+		pathErr = pathsecurity.ValidateState(*state)
+	} else {
+		pathErr = pathsecurity.RestoreStaticPaths(state, paused)
+	}
+	if pathErr != nil {
+		return "", &ConfigurationBlockedError{Err: pathErr}
 	}
 	if err := m.paths.Ensure(); err != nil {
 		return "", err
@@ -282,7 +307,7 @@ func (m *Manager) checkCandidate(state State, inspect func(output, master, confD
 	if err := os.MkdirAll(candidateConfD, 0o750); err != nil {
 		return "", err
 	}
-	candidateMaster, candidateFiles, err := m.render(state, candidateConfD)
+	candidateMaster, candidateFiles, err := m.render(*state, candidateConfD)
 	if err != nil {
 		return "", err
 	}
@@ -310,8 +335,9 @@ func (m *Manager) checkCandidate(state State, inspect func(output, master, confD
 	return output, nil
 }
 
-func (m *Manager) installStateUnlocked(state State, activate bool) (ApplyResult, error) {
-	if _, err := m.testStateUnlocked(state); err != nil {
+func (m *Manager) installStateUnlocked(state State, activate bool, paused *[]pathsecurity.PausedStaticPath) (ApplyResult, error) {
+	state = domain.CloneState(state)
+	if _, err := m.checkCandidate(&state, paused, nil); err != nil {
 		return ApplyResult{}, err
 	}
 
@@ -327,6 +353,14 @@ func (m *Manager) installStateUnlocked(state State, activate bool) (ApplyResult,
 		return ApplyResult{}, err
 	}
 	defer os.RemoveAll(newConfD)
+	// Swap the recovery status together with the config it describes.
+	if paused != nil && len(*paused) != 0 {
+		raw, err := json.Marshal(*paused)
+		if err != nil {
+			return ApplyResult{}, err
+		}
+		persistentFiles[pausedStaticFile] = string(raw)
+	}
 	for name, content := range persistentFiles {
 		if err := fileutil.WriteFileAtomic(filepath.Join(newConfD, name), []byte(content), 0o640); err != nil {
 			return ApplyResult{}, err

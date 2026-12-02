@@ -77,7 +77,7 @@ func (v *pathValidator) validateDirectory(path string, writable bool) error {
 		if writable {
 			operation = "读写"
 		}
-		return fmt.Errorf("应用用户没有目录%s权限，%s", operation, authorizationAdvice())
+		return fmt.Errorf("应用用户没有目录%s权限，%s: %w", operation, authorizationAdvice(), err)
 	}
 	return nil
 }
@@ -86,47 +86,75 @@ func (v *pathValidator) validateDirectory(path string, writable bool) error {
 // Nginx configuration. Paths owned internally by the application are not
 // user-controlled and are validated by platform.Paths instead.
 func ValidateState(state domain.State) error {
+	return validateStatePaths(&state, nil)
+}
+
+// PausedStaticPath describes an effective 403 location in the restored runtime.
+type PausedStaticPath struct {
+	RuleID   string `json:"rule_id"`
+	RuleName string `json:"rule_name"`
+	Path     string `json:"path"`
+	Status   string `json:"status"`
+}
+
+// RestoreStaticPaths operates on a private runtime copy of the applied baseline.
+func RestoreStaticPaths(state *domain.State, paused *[]PausedStaticPath) error {
+	return validateStatePaths(state, paused)
+}
+
+var errDirectoryGrant = errors.New("路径不在已授权目录内")
+var errGrantQuery = errors.New("目录授权待确认")
+
+func validateStatePaths(state *domain.State, paused *[]PausedStaticPath) error {
 	v := &pathValidator{}
 	if state.Settings.TLS.ClientVerify != "" && state.Settings.TLS.ClientVerify != "off" {
 		if err := v.validateFile(state.Settings.TLS.ClientCAFile); err != nil {
 			return fmt.Errorf("客户端 CA 文件: %w", err)
 		}
 	}
-	for _, rule := range state.Rules {
-		if err := v.validateLocation(rule.RootLocation); err != nil {
+	for i := range state.Rules {
+		rule := &state.Rules[i]
+		active := rule.Enabled && state.Settings.MenuEnabled("rules")
+		if err := v.checkLocation(rule, &rule.RootLocation, "/", "prefix", active, paused); err != nil {
 			return fmt.Errorf("规则 %q 的根 Location: %w", rule.Name, err)
 		}
-		for _, location := range rule.Locations {
-			if location.Match == "exact" && location.Settings.BackendType == "static" && location.Settings.StaticAlias && !location.Settings.DAV.Enabled {
-				// An exact alias may point directly at a file.
-				if err := v.validateFile(location.Settings.StaticPath); err == nil {
-					settings := location.Settings
-					settings.BackendType = ""
-					if err := v.validateLocation(settings); err != nil {
-						return err
-					}
-					continue
-				}
-			}
-			if err := v.validateLocation(location.Settings); err != nil {
-				return fmt.Errorf("规则 %q 的 Location %q: %w", rule.Name, location.Name, err)
+		for j := range rule.Locations {
+			loc := &rule.Locations[j]
+			if err := v.checkLocation(rule, &loc.Settings, loc.Path, loc.Match, active && loc.Enabled, paused); err != nil {
+				return fmt.Errorf("规则 %q 的 Location %q: %w", rule.Name, loc.Path, err)
 			}
 		}
 	}
 	return nil
 }
 
-func (v *pathValidator) validateLocation(settings domain.LocationSettings) error {
-	if settings.BackendType == "static" {
-		if err := v.validateDirectory(settings.StaticPath, settings.DAV.Enabled); err != nil {
-			return fmt.Errorf("静态文件目录: %w", err)
-		}
-	}
+func (v *pathValidator) checkLocation(rule *domain.ProxyRule, settings *domain.LocationSettings, path, match string, active bool, paused *[]PausedStaticPath) error {
 	if settings.BasicAuth {
 		if err := v.validateFile(settings.BasicAuthFile); err != nil {
 			return fmt.Errorf("Basic Auth 密码文件: %w", err)
 		}
 	}
+	if settings.BackendType != "static" {
+		return nil
+	}
+	if match == "exact" && settings.StaticAlias && !settings.DAV.Enabled && v.validateFile(settings.StaticPath) == nil {
+		return nil
+	}
+	err := v.validateDirectory(settings.StaticPath, settings.DAV.Enabled)
+	if err == nil {
+		return nil
+	}
+	if paused == nil || (!errors.Is(err, errDirectoryGrant) && !errors.Is(err, errGrantQuery) && !errors.Is(err, os.ErrPermission)) {
+		return fmt.Errorf("静态文件目录: %w", err)
+	}
+	if active {
+		status := "待重新授权"
+		if errors.Is(err, errGrantQuery) {
+			status = "目录授权待确认"
+		}
+		*paused = append(*paused, PausedStaticPath{RuleID: rule.ID, RuleName: rule.Name, Path: path, Status: status})
+	}
+	*settings = domain.LocationSettings{BackendType: "return", ReturnCode: 403, UpstreamScheme: "http"}
 	return nil
 }
 
@@ -143,6 +171,9 @@ func (v *pathValidator) validateAuthorizedPath(path string) (string, error) {
 	clean := filepath.Clean(path)
 	resolved, err := filepath.EvalSymlinks(clean)
 	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			return "", fmt.Errorf("无法访问路径: %w", err)
+		}
 		return "", errors.New("路径不存在或无法解析符号链接")
 	}
 	resolved, err = filepath.Abs(resolved)
@@ -166,7 +197,7 @@ func (v *pathValidator) validateAuthorizedPath(path string) (string, error) {
 			return resolved, nil
 		}
 	}
-	return "", fmt.Errorf("路径不在已授权目录内，%s", authorizationAdvice())
+	return "", fmt.Errorf("%w，%s", errDirectoryGrant, authorizationAdvice())
 }
 
 func authorizationAdvice() string {

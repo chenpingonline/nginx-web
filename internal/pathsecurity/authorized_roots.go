@@ -90,15 +90,16 @@ func queryAuthorizedRoots(client *http.Client, token string) ([]string, error) {
 type pathValidator struct {
 	roots  []string
 	loaded bool
+	err    error
 }
 
 func (v *pathValidator) authorizedRoots() ([]string, error) {
 	if !v.loaded {
-		roots, err := currentAuthorizedRoots()
-		if err != nil {
-			return nil, err
+		v.roots, v.err = currentAuthorizedRoots()
+		if v.err != nil {
+			v.err = fmt.Errorf("%w：%w", errGrantQuery, v.err)
 		}
-		v.roots, v.loaded = roots, true
+		v.loaded = true
 	}
-	return v.roots, nil
+	return v.roots, v.err
 }

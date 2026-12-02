@@ -413,6 +413,7 @@ export interface Overview {
   last_apply_message?: string;
   last_apply_error?: string;
   install_recovery_warning?: string;
+  paused_static_paths?: {rule_id: string; rule_name: string; path: string; status: string}[];
 }
 
 export interface MetricCounts {

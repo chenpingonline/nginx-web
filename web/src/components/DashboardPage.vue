@@ -173,6 +173,10 @@ const issue = computed(() => {
       <PhWarningCircle :size="18" /><span>安装已保留配置，未启动 Nginx。请修复后手动应用：{{ overview.install_recovery_warning }}</span>
       <button v-if="menuEnabled('rules')" class="button secondary small" @click="emit('navigate', 'rules')">检查代理规则</button>
     </div>
+    <div v-else-if="overview.paused_static_paths?.length" class="notice warning dashboard-notice" role="alert">
+      <PhWarningCircle :size="18" /><span>有 {{ overview.paused_static_paths.length }} 个静态路径因目录权限暂停访问。确认授权后请保存并应用。</span>
+      <button v-if="menuEnabled('rules')" class="button secondary small" @click="emit('navigate', 'rules')">检查代理规则</button>
+    </div>
     <div v-if="overview.last_apply_error" class="notice danger dashboard-notice" role="alert">
       <PhWarningCircle :size="18" /><span>最近应用失败：{{ overview.last_apply_error }}</span><button v-if="menuEnabled('config')" class="button secondary small" @click="emit('navigate', 'config')">查看配置</button>
     </div>

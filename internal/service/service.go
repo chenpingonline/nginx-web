@@ -62,21 +62,22 @@ type AppService struct {
 }
 
 type Overview struct {
-	HiddenMenus            []string    `json:"hidden_menus,omitempty"`
-	AppName                string      `json:"app_name"`
-	AppVersion             string      `json:"app_version"`
-	NginxVersion           string      `json:"nginx_version"`
-	Nginx                  NginxStatus `json:"nginx"`
-	RuleCount              int         `json:"rule_count"`
-	EnabledCount           int         `json:"enabled_count"`
-	CertificateCount       int         `json:"certificate_count"`
-	Dirty                  bool        `json:"dirty"`
-	AppliedKnown           bool        `json:"applied_known"`
-	LastAppliedAt          *time.Time  `json:"last_applied_at,omitempty"`
-	LastApplyMessage       string      `json:"last_apply_message,omitempty"`
-	LastApplyError         string      `json:"last_apply_error,omitempty"`
-	InstallRecoveryWarning string      `json:"install_recovery_warning,omitempty"`
-	Settings               Settings    `json:"settings"`
+	HiddenMenus            []string                        `json:"hidden_menus,omitempty"`
+	AppName                string                          `json:"app_name"`
+	AppVersion             string                          `json:"app_version"`
+	NginxVersion           string                          `json:"nginx_version"`
+	Nginx                  NginxStatus                     `json:"nginx"`
+	RuleCount              int                             `json:"rule_count"`
+	EnabledCount           int                             `json:"enabled_count"`
+	CertificateCount       int                             `json:"certificate_count"`
+	Dirty                  bool                            `json:"dirty"`
+	AppliedKnown           bool                            `json:"applied_known"`
+	LastAppliedAt          *time.Time                      `json:"last_applied_at,omitempty"`
+	LastApplyMessage       string                          `json:"last_apply_message,omitempty"`
+	LastApplyError         string                          `json:"last_apply_error,omitempty"`
+	PausedStaticPaths      []pathsecurity.PausedStaticPath `json:"paused_static_paths,omitempty"`
+	InstallRecoveryWarning string                          `json:"install_recovery_warning,omitempty"`
+	Settings               Settings                        `json:"settings"`
 }
 
 type CertificateInput struct {
@@ -132,16 +133,24 @@ func (s *AppService) setAppliedRuntime(state State) {
 }
 
 func (s *AppService) Prepare() (ApplyResult, error) {
-	return s.PrepareUpgrade("")
+	return s.prepareBaseline("")
 }
 
 func (s *AppService) PrepareUpgrade(previous string) (ApplyResult, error) {
+	result, err := s.prepareBaseline(previous)
+	if err == nil {
+		err = s.clearInstallRecovery()
+	}
+	return result, err
+}
+
+func (s *AppService) prepareBaseline(previous string) (ApplyResult, error) {
 	if result, handled, err := s.migrateRuntimeConfiguration(legacyProxyExpiresVersion(previous)); handled || err != nil {
 		return result, err
 	}
 	state := s.State()
 	if applied, known := s.appliedState(state); known {
-		return s.nginx.Prepare(applied)
+		return s.nginx.RestoreBaseline(applied, false)
 	}
 	// An edited draft is not an installation-time runtime configuration.
 	if !sameToggleConfiguration(state, domain.DefaultState()) {
@@ -168,6 +177,7 @@ func (s *AppService) Overview() Overview {
 		LastApplyMessage:       state.LastApplyMessage,
 		LastApplyError:         state.LastApplyError,
 		InstallRecoveryWarning: s.installRecoveryWarning(),
+		PausedStaticPaths:      s.nginx.PausedStaticPaths(),
 		Settings:               state.Settings,
 	}
 }
@@ -679,7 +689,7 @@ func (s *AppService) Apply(summary string) (ApplyResult, error) {
 	if err != nil {
 		return result, err
 	}
-	if err := os.Remove(s.installRecoveryPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := s.clearInstallRecovery(); err != nil {
 		return result, fmt.Errorf("配置已应用，但清理安装恢复标记失败: %w", err)
 	}
 	return result, nil

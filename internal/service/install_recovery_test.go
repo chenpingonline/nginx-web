@@ -167,3 +167,80 @@ func TestRestoreBackupKeepsMissingPathAndAuthenticationAsDraft(t *testing.T) {
 		t.Fatal("backup import must not block an already active baseline")
 	}
 }
+
+func TestReinstallIsolatesStaticGrantFromAppliedBaseline(t *testing.T) {
+	t.Setenv("FNPROXY_MODE", "fnos")
+	t.Setenv("TRIM_API_TOKEN", "")
+	t.Setenv("TRIM_DATA_ACCESSIBLE_PATHS", "")
+	t.Setenv("TRIM_DATA_SHARE_PATHS", "")
+	s := testService(t)
+	recoveryNginx(t, s, "exit 0")
+	rule := recoveryRule("files")
+	rule.RootLocation = domain.LocationSettings{BackendType: "static", StaticPath: t.TempDir(), AutoIndex: true}
+	other := recoveryRule("healthy")
+	now := time.Now().UTC()
+	if err := s.store.Update(func(st *State) error {
+		st.Rules = []ProxyRule{rule, other}
+		st.LastAppliedAt = &now
+		st.RuntimeConfigVersion = runtimeConfigVersion
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := json.Marshal(s.store.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.paths.AppliedState(), applied, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.Update(func(st *State) error {
+		st.Rules[1].Domains = []string{"draft-only.test"}
+		st.Dirty = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.installRecoveryPath(), []byte("prior installation recovery"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config := func(id string) string {
+		t.Helper()
+		files, err := filepath.Glob(filepath.Join(s.paths.NginxConfD, "*-"+id+".conf"))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("missing config: %v %v", files, err)
+		}
+		raw, err := os.ReadFile(files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := s.PrepareInstall(); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.checkInstallRecovery(); err != nil {
+			t.Fatal(err)
+		}
+		if paused := s.nginx.PausedStaticPaths(); len(paused) != 1 || paused[0].RuleID != rule.ID {
+			t.Fatalf("paused: %+v", paused)
+		}
+		if text := config(rule.ID); !strings.Contains(text, "return 403;") || strings.Contains(text, rule.RootLocation.StaticPath) {
+			t.Fatal(text)
+		}
+		if text := config(other.ID); !strings.Contains(text, "healthy.test") || strings.Contains(text, "draft-only") {
+			t.Fatal(text)
+		}
+	}
+	if raw, _ := os.ReadFile(s.paths.AppliedState()); string(raw) != string(applied) || !s.store.Snapshot().Dirty {
+		t.Fatal("recovery overwrote the baseline or lost draft")
+	}
+	t.Setenv("TRIM_DATA_ACCESSIBLE_PATHS", rule.RootLocation.StaticPath)
+	if _, err := s.PrepareInstall(); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.nginx.PausedStaticPaths()) != 0 || !strings.Contains(config(rule.ID), "autoindex on;") {
+		t.Fatal("restored grant did not recover the static site")
+	}
+}

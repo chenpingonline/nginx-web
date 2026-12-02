@@ -125,12 +125,7 @@ func (s *AppService) migrateRuntimeConfiguration(legacyExpires bool) (ApplyResul
 	candidate.LastApplyMessage = "已自动迁移已应用配置"
 	// Retain the activation identity so an interrupted metadata write is retryable.
 	candidate.LastAppliedAt = base.LastAppliedAt
-	var result ApplyResult
-	if s.nginx.IsRunning() {
-		result, err = s.nginx.Apply(candidate)
-	} else {
-		result, err = s.nginx.Prepare(candidate)
-	}
+	result, err := s.nginx.RestoreBaseline(candidate, s.nginx.IsRunning())
 	if err != nil {
 		return result, true, fmt.Errorf("自动迁移配置失败: %w", err)
 	}

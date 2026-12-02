@@ -54,21 +54,14 @@ func (s *AppService) checkInstallRecovery() error {
 // configuration that needs attention must not trigger package rollback; genuine
 // file, binary and state loading errors still fail the install.
 func (s *AppService) PrepareInstall() (ApplyResult, error) {
-	reason, err := s.installRecoveryReason()
-	if err != nil {
-		return ApplyResult{}, err
-	}
-	if reason != "" {
-		return installRecoveryResult(reason), nil
-	}
-	result, err := s.Prepare()
+	result, err := s.PrepareUpgrade("")
 	var blocked *nginxmanager.ConfigurationBlockedError
 	state := s.store.Snapshot()
 	hasPriorConfig := state.LastAppliedAt != nil || !sameToggleConfiguration(state, domain.DefaultState())
 	if err == nil || !hasPriorConfig || (!errors.Is(err, errNoAppliedBaseline) && !errors.As(err, &blocked)) {
 		return result, err
 	}
-	reason = err.Error()
+	reason := err.Error()
 	if binaryErr := s.nginx.CheckBinary(); binaryErr != nil {
 		return ApplyResult{}, binaryErr
 	}
@@ -82,4 +75,12 @@ func (s *AppService) PrepareInstall() (ApplyResult, error) {
 
 func installRecoveryResult(reason string) ApplyResult {
 	return ApplyResult{Action: "recovery", Message: "安装已保留配置，未启用 Nginx；请进入管理页检查后手动应用", Output: reason}
+}
+
+func (s *AppService) clearInstallRecovery() error {
+	err := os.Remove(s.installRecoveryPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }

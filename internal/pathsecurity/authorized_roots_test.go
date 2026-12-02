@@ -141,3 +141,49 @@ func TestAuthorizationFailuresDoNotExposeResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestRestoreStaticPathsWithUnavailableGrants(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("FNPROXY_MODE", "fnos")
+	t.Setenv("TRIM_API_TOKEN", "test-token")
+	t.Setenv("TRIM_DATA_ACCESSIBLE_PATHS", root)
+	t.Setenv("TRIM_DATA_SHARE_PATHS", "")
+	for _, tc := range []struct{ body, status string }{
+		{`{"code":0,"data":{"paths":[]}}`, "待重新授权"},
+		{`{"code":10300}`, "目录授权待确认"},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			old := authorizationClient
+			authorizationClient = &http.Client{Transport: authorizationTestTransport{server.URL, http.DefaultTransport}}
+			t.Cleanup(func() { authorizationClient = old })
+			state := domain.DefaultState()
+			static := domain.LocationSettings{BackendType: "static", StaticPath: root, AutoIndex: true}
+			state.Rules = []domain.ProxyRule{{ID: "123456abcdef", Name: "files", Enabled: true, RootLocation: static, Locations: []domain.LocationRule{
+				{Path: "/archive/", Enabled: true, Settings: static},
+				{Path: "/disabled/", Settings: static},
+				{Path: "/live/", Enabled: true, Settings: domain.LocationSettings{BackendType: "proxy"}},
+			}}}
+			candidate := domain.CloneState(state)
+			var paused []PausedStaticPath
+			if err := RestoreStaticPaths(&candidate, &paused); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 1 || len(paused) != 2 || paused[0].Status != tc.status || paused[1].Path != "/archive/" {
+				t.Fatalf("calls=%d, paused=%+v", calls, paused)
+			}
+			r := candidate.Rules[0]
+			if r.RootLocation.ReturnCode != 403 || r.RootLocation.StaticPath != "" || r.Locations[0].Settings.ReturnCode != 403 || r.Locations[2].Settings.BackendType != "proxy" {
+				t.Fatalf("incorrect recovery locations: %+v", r)
+			}
+			if err := ValidateState(state); err == nil {
+				t.Fatal("normal apply accepted unauthorized static path")
+			}
+		})
+	}
+}
