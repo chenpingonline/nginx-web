@@ -1423,7 +1423,7 @@ func (m *Manager) renderHTTPLocation(builder *strings.Builder, rule ProxyRule, p
 			fmt.Fprintf(builder, "        index %s;\n", nginxArguments(settings.IndexFiles))
 		}
 		if settings.AutoIndex {
-			builder.WriteString("        autoindex on;\n")
+			builder.WriteString("        autoindex on;\n        charset utf-8;\n")
 		}
 		if len(settings.TryFiles) > 0 {
 			quoted := make([]string, 0, len(settings.TryFiles))

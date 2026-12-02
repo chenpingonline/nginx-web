@@ -233,6 +233,19 @@ test("plain HTTP configuration restores advanced location handlers and hostname 
   }
 });
 
+test("import UTF-8 directory listings without dropping independent charset settings", () => {
+  const parse = body => importBlocks(`server { listen 9002; server_name files.test; location / { ${body} } }`, "").rules[0].root_location;
+  for (const directives of ["autoindex on; charset utf-8;", "charset UTF-8; autoindex on;", "autoindex on;"]) {
+    assert.equal(parse("root /srv/files; " + directives).autoindex, true);
+  }
+  for (const body of [
+    "root /srv/files; autoindex on; charset gbk;",
+    "root /srv/files; autoindex off; charset utf-8;",
+    "root /srv/files; charset utf-8;",
+    "proxy_pass http://127.0.0.1:9000; charset utf-8;",
+  ]) assert.throws(() => parse(body), /charset/);
+});
+
 test("conversion errors refer to the complete file, including preceding server blocks", async () => {
   const { sourceRuleCandidate, ConfigLineError } = await import("../src/nginxConfig.ts");
   for (const newline of ["\n", "\r\n"]) {

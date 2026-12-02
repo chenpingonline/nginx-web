@@ -450,6 +450,21 @@ func TestLocationBufferingOverridesRuleDefaults(t *testing.T) {
 	}
 }
 
+func TestStaticAutoindexCharset(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		loc := domain.LocationSettings{BackendType: "static", StaticPath: "/site", AutoIndex: enabled}
+		var output strings.Builder
+		if err := New(Paths{}).renderHTTPLocation(&output, domain.ProxyRule{}, "/", "prefix", loc, "", nil, 0, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, directive := range []string{"autoindex on;", "charset utf-8;"} {
+			if strings.Contains(output.String(), directive) != enabled {
+				t.Fatalf("autoindex=%t: unexpected %s in configuration:\n%s", enabled, directive, output.String())
+			}
+		}
+	}
+}
+
 func TestLocationDirectiveArguments(t *testing.T) {
 	loc := domain.LocationSettings{
 		BackendType: "static", StaticPath: "/site",

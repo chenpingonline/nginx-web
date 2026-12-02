@@ -544,6 +544,8 @@ function convertLocation(node: Directive, pools: ReadonlyMap<string, string>, st
     else if (preservePoolNames && name === "limit_req" && /^zone=[A-Za-z_]\w*$/.test(value)) settings.limit_req_zone = value.slice(5);
     else if (preservePoolNames && name === "limit_req_status" && /^[45]\d{2}$/.test(value)) settings.limit_req_status = Number(value);
     else if (name === "autoindex" && settings.backend_type === "static" && ["on","off"].includes(value)) settings.autoindex = value === "on";
+    else if (name === "charset" && settings.backend_type === "static" && value.toLowerCase() === "utf-8" &&
+      node.children.some(child => child.words[0] === "autoindex" && child.words[1] === "on")) continue;
     else if (name === "ssi" && ["on","off"].includes(value)) settings.ssi = value === "on";
     else if (name === "sub_filter_once" && hasSubFilter && ["on","off"].includes(value)) settings.sub_filter_once = value === "on";
     else if (settings.dav && name === "create_full_put_path" && ["on","off"].includes(value)) settings.dav.create_full_put_path = value === "on";
