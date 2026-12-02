@@ -30,6 +30,7 @@ import {
   PhList,
   PhPlusCircle,
   PhShareNetwork,
+  PhWarning,
   PhX,
   PhXCircle,
 } from "@phosphor-icons/vue";
@@ -1499,7 +1500,10 @@ onBeforeUnmount(() => {
                           @change="toggleRule(rule, $event)" />
                       </td>
                       <td>
-                        <div class="rule-name rule-cell-text" :title="rule.name">{{ rule.name }}</div>
+                        <div class="http-rule-name">
+                          <PhWarning v-if="pausedPathsByRule.has(rule.id)" class="rule-warning-icon" :size="16" weight="fill" aria-hidden="true" />
+                          <span class="rule-name rule-cell-text" :title="rule.name">{{ rule.name }}</span>
+                        </div>
                         <div v-for="label in pausedPathsByRule.get(rule.id)" :key="label" class="rule-cell-text" :title="label">{{ label }}</div>
                       </td>
                       <td>

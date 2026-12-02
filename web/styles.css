@@ -747,6 +747,8 @@ html[data-theme="dark"] { --scroll-thumb: #686b6e; }
 .http-rule-table .table-actions { align-items: center; }
 .http-rule-table .table-actions .button.small { min-height: 26px; }
 .http-rule-table .table-actions .icon-button { height: 28px; }
+.http-rule-name { display: flex; align-items: center; gap: 5px; }
+.rule-warning-icon { color: var(--warning); flex: none; }
 .http-rule-table .rule-cell-text,
 .http-rule-table .proxy-entry-url { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .grouped-rule-card .domain-list { flex-wrap: nowrap; }
