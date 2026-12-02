@@ -1653,8 +1653,8 @@ onBeforeUnmount(() => {
                 <div aria-live="polite">
                   <h2>
                     {{ appliedConfigurationKnown ? '当前草稿' : '当前配置' }}
-                    <span class="badge" :class="!appliedConfigurationKnown || state.dirty ? 'warning' : 'success'">
-                      {{ !appliedConfigurationKnown ? (state.last_applied_at ? '待确认' : '待初始化') : state.dirty ? '待应用' : '已同步' }}
+                    <span class="badge" :class="!appliedConfigurationKnown || state.dirty || pausedPathsByRule.size ? 'warning' : 'success'">
+                      {{ !appliedConfigurationKnown ? (state.last_applied_at ? '待确认' : '待初始化') : state.dirty ? '待应用' : pausedPathsByRule.size ? '部分路径暂停' : '已同步' }}
                     </span>
                   </h2>
                   <template v-if="state.dirty && state.draft_revision_id">
@@ -1662,6 +1662,7 @@ onBeforeUnmount(() => {
                     <p>此版本已写入当前草稿，尚未应用到 Nginx。后续编辑会保留在草稿中。</p>
                   </template>
                   <p v-else-if="!appliedConfigurationKnown">{{ state.last_applied_at ? '无法确认上次生效的配置，暂时不能判断是否有待应用修改。' : '尚无成功应用记录，首次应用后可查看配置差异。' }}</p>
+                  <p v-else-if="!state.dirty && pausedPathsByRule.size">原配置已保留。确认静态目录授权后可重新应用。</p>
                   <p v-else>{{ state.dirty ? '当前有尚未应用的修改，运行配置尚未切换。' : '当前配置已同步，没有待应用的修改。' }}</p>
                 </div>
                 <span class="spacer"></span>
@@ -1781,7 +1782,7 @@ onBeforeUnmount(() => {
                   <PhCheckCircle :size="14" aria-hidden="true" />校验配置
                 </button>
                 <button
-                  v-if="state.dirty"
+                  v-if="state.dirty || installRecoveryWarning || pausedPathsByRule.size"
                   class="button primary small"
                   :disabled="busy"
                   @click="applyConfiguration"
