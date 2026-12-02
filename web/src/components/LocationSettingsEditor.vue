@@ -79,6 +79,7 @@ const backendHelp = computed(() => ({
 const pickingDirectory = ref(false);
 const upstreamPathId = useId();
 const staticAliasId = `static-alias-${useId()}`;
+const autoindexId = useId();
 const openingAuthorization = ref(false);
 const directoryError = ref("");
 let disposed = false;
@@ -211,7 +212,7 @@ async function directoryAction(action: "select" | "authorize") {
       </div>
       <div class="checkbox-row field">
         <input :id="staticAliasId" v-model="model.static_alias" type="checkbox" />
-        <span class="alias-label-with-help">
+        <span class="checkbox-label-with-help">
           <label :for="staticAliasId">使用 alias（否则 root）</label>
           <HelpHint label="查看 alias 与 root 的区别" wide>
             <div class="alias-help-content">
@@ -225,7 +226,13 @@ async function directoryAction(action: "select" | "authorize") {
           </HelpHint>
         </span>
       </div>
-      <label class="checkbox-row field"><input v-model="model.autoindex" type="checkbox" /> 开启目录浏览</label>
+      <div class="checkbox-row field">
+        <input :id="autoindexId" v-model="model.autoindex" type="checkbox" />
+        <span class="checkbox-label-with-help">
+          <label :for="autoindexId">开启目录浏览</label>
+          <HelpHint label="查看目录浏览说明" text="目录中没有首页文件时，访客可以查看文件和子目录列表。列表页会自动使用 UTF-8 显示中文名称。" />
+        </span>
+      </div>
       <div class="field"><label>首页文件</label><NginxListInput v-model="model.index_files" directive="index" aria-label="首页文件" class="input static-option-input" /></div>
       <div class="field"><label :for="tryFilesId">Try Files</label><NginxListInput v-model="model.try_files" directive="try_files" aria-label="Try Files" class="input static-option-input" :id="tryFilesId" placeholder="$uri $uri/ /index.html" /></div>
 
@@ -401,7 +408,7 @@ async function directoryAction(action: "select" | "authorize") {
   .backend-segments > button { flex: 1; padding-inline: 10px; }
 }
 
-.alias-label-with-help { display: inline-flex; align-items: center; gap: 8px; }
+.checkbox-label-with-help { display: inline-flex; align-items: center; gap: 8px; }
 .alias-help-content p { margin: 8px 0; }
 .alias-help-content p:last-child { margin-bottom: 0; }
 .rule-modal .rule-form-grid .static-option-input { width: 100%; }
