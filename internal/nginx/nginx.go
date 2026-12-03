@@ -150,16 +150,16 @@ func (m *Manager) TestCurrent() (string, error) {
 	return m.testConfigUnlocked(m.paths.NginxMaster)
 }
 
-func (m *Manager) Start(rules ...ProxyRule) (ApplyResult, error) {
+func (m *Manager) Start(state State) (ApplyResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.startUnlocked(rules...)
+	return m.startUnlocked(state)
 }
 
-func (m *Manager) Reload(rules ...ProxyRule) (ApplyResult, error) {
+func (m *Manager) Reload(state State) (ApplyResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.reloadUnlocked(rules...)
+	return m.reloadUnlocked(state)
 }
 
 func (m *Manager) Stop() (ApplyResult, error) {
@@ -262,7 +262,7 @@ func (m *Manager) matchingNameWarnings(state State, matches func(serverSource) b
 	warnings := []string{}
 	state = domain.CloneState(state)
 	_, err := m.checkCandidate(&state, nil, func(output, master, confD string) {
-		for _, conflict := range diagnoseNames(output, master, confD, state.Rules) {
+		for _, conflict := range diagnoseNames(output, master, confD, state) {
 			if conflict.winner.file == "" {
 				warnings = append(warnings, conflict.message+"尚无法判断是否涉及当前配置块。")
 			} else if matches(conflict.winner) || matches(conflict.ignored) {
@@ -421,14 +421,14 @@ func (m *Manager) installStateUnlocked(state State, activate bool, paused *[]pat
 	_, wasRunning := m.runningPID()
 	var result ApplyResult
 	if wasRunning {
-		result, err = m.reloadUnlocked(state.Rules...)
+		result, err = m.reloadUnlocked(state)
 	} else {
-		result, err = m.startUnlocked(state.Rules...)
+		result, err = m.startUnlocked(state)
 	}
 	if err != nil {
 		rollback()
 		if wasRunning {
-			_, _ = m.reloadUnlocked()
+			_, _ = m.reloadUnlocked(State{})
 		}
 		return ApplyResult{}, fmt.Errorf("激活新配置失败，已恢复旧配置: %w", err)
 	}
@@ -442,7 +442,7 @@ func (m *Manager) installStateUnlocked(state State, activate bool, paused *[]pat
 	return result, nil
 }
 
-func (m *Manager) startUnlocked(rules ...ProxyRule) (ApplyResult, error) {
+func (m *Manager) startUnlocked(state State) (ApplyResult, error) {
 	if _, running := m.runningPID(); running {
 		return ApplyResult{Action: "start", Message: "Nginx 已在运行"}, nil
 	}
@@ -462,7 +462,7 @@ func (m *Manager) startUnlocked(rules ...ProxyRule) (ApplyResult, error) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if pid, running := m.runningPID(); running {
-			return ApplyResult{Action: "start", Message: fmt.Sprintf("Nginx 已启动，PID %d", pid), Output: strings.TrimSpace(string(output)), Warnings: m.nameWarnings(validation, rules)}, nil
+			return ApplyResult{Action: "start", Message: fmt.Sprintf("Nginx 已启动，PID %d", pid), Output: strings.TrimSpace(string(output)), Warnings: m.nameWarnings(validation, state)}, nil
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -499,9 +499,9 @@ func removeStaleUnixSocket(socketPath string) error {
 	return nil
 }
 
-func (m *Manager) reloadUnlocked(rules ...ProxyRule) (ApplyResult, error) {
+func (m *Manager) reloadUnlocked(state State) (ApplyResult, error) {
 	if _, running := m.runningPID(); !running {
-		return m.startUnlocked(rules...)
+		return m.startUnlocked(state)
 	}
 	validation, err := m.testConfigUnlocked(m.paths.NginxMaster)
 	if err != nil {
@@ -523,7 +523,7 @@ func (m *Manager) reloadUnlocked(rules ...ProxyRule) (ApplyResult, error) {
 	if strings.Contains(lower, "[emerg]") || strings.Contains(lower, "still could not bind") {
 		return ApplyResult{}, fmt.Errorf("Nginx 拒绝了新配置: %s", strings.TrimSpace(newLog))
 	}
-	return ApplyResult{Action: "reload", Message: "Nginx 已平滑重载", Output: strings.TrimSpace(string(output)), Warnings: m.nameWarnings(validation, rules)}, nil
+	return ApplyResult{Action: "reload", Message: "Nginx 已平滑重载", Output: strings.TrimSpace(string(output)), Warnings: m.nameWarnings(validation, state)}, nil
 }
 
 func (m *Manager) testConfigUnlocked(configPath string) (string, error) {
@@ -720,7 +720,7 @@ func (m *Manager) render(state State, confDPath string) (string, map[string]stri
 		files[fmt.Sprintf("%03d-%05d-%s.stream", index+10, rule.ListenPort, rule.ID)] = content
 	}
 	for _, config := range state.CustomConfigs {
-		if _, exists := files[config.Name]; exists {
+		if _, exists := files[strings.ToLower(config.Name)]; exists {
 			return "", nil, fmt.Errorf("自定义配置文件与系统生成文件重名: %s", config.Name)
 		}
 		content, err := config.RuntimeContent()
@@ -1457,7 +1457,17 @@ func (m *Manager) renderHTTPLocation(builder *strings.Builder, rule ProxyRule, p
 			fmt.Fprintf(builder, "        index %s;\n", nginxArguments(settings.IndexFiles))
 		}
 		if settings.AutoIndex {
-			builder.WriteString("        autoindex on;\n        charset utf-8;\n")
+			builder.WriteString("        autoindex on;\n")
+			if settings.AutoIndexFormat != "" {
+				fmt.Fprintf(builder, "        autoindex_format %s;\n", settings.AutoIndexFormat)
+			}
+			if settings.AutoIndexExactSize != nil {
+				fmt.Fprintf(builder, "        autoindex_exact_size %s;\n", onOff(*settings.AutoIndexExactSize))
+			}
+			if settings.AutoIndexLocaltime != nil {
+				fmt.Fprintf(builder, "        autoindex_localtime %s;\n", onOff(*settings.AutoIndexLocaltime))
+			}
+			builder.WriteString("        charset utf-8;\n")
 		}
 		if len(settings.TryFiles) > 0 {
 			quoted := make([]string, 0, len(settings.TryFiles))

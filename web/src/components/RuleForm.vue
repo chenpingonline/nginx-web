@@ -6,7 +6,7 @@ import RuleEditorTabs from "./RuleEditorTabs.vue";
 import { useRuleEditorTabs } from "../composables/useRuleEditorTabs";
 import ListenTypePicker from "./ListenTypePicker.vue";
 import AppSelect from "./AppSelect.vue";
-import { computed, nextTick, reactive, ref, watch } from "vue";
+import { computed, nextTick, reactive, ref, watch, watchEffect } from "vue";
 import { PhPlusCircle } from "@phosphor-icons/vue";
 import type {
   CertificateMeta,
@@ -23,12 +23,13 @@ import { formatDate } from "../utils";
 import LocationSettingsEditor from "./LocationSettingsEditor.vue";
 import AuthProfileManager from "./AuthProfileManager.vue";
 import HelpHint from "./HelpHint.vue";
-import type { AuthProfile, LocationSettings } from "../types";
+import type { SourceEntry } from "../nginxConfig";
+import type { AuthProfile, LocationRule, LocationSettings } from "../types";
 const props = defineProps<{
   rule: ProxyRule | null;
   groups: RuleGroup[];
   initialGroup: string;
-  sourceFile?: string;
+  sourceEntry?: SourceEntry;
   settings: Settings;
   certificates: CertificateMeta[];
   upstreamPools: UpstreamPool[];
@@ -37,6 +38,7 @@ const props = defineProps<{
   authProfiles: AuthProfile[];
   manageAuthProfiles?: boolean;
   busy: boolean;
+  confirmAction: (title: string, message: string) => Promise<boolean>;
 }>();
 const emit = defineEmits<{
   save: [value: ProxyRuleInput, applyAfter: boolean];
@@ -46,7 +48,11 @@ const emit = defineEmits<{
 const addRateLimitValue = "__add_rate_limit_policy__";
 const addAuthProfileValue = "__add_auth_profile__";
 const authProfileManager = ref<InstanceType<typeof AuthProfileManager>>();
-const { activeTab, revealInvalid } = useRuleEditorTabs();
+const expandedLocations = reactive(new Set<string>());
+const { activeTab, revealInvalid } = useRuleEditorTabs("basic", input => {
+  const id = input.closest<HTMLElement>("[data-location-id]")?.dataset.locationId;
+  if (id) expandedLocations.add(id);
+});
 const editorTabs = computed(() => [
   { id: "basic", label: "基本" },
   { id: "paths", label: "自定义路径", count: form.locations.length },
@@ -112,7 +118,7 @@ function toggleCustomListenAddress(event: Event) {
 }
 let initialSourceValues = "";
 function sourceValues() { return JSON.stringify([form, bodySizeText.value]); }
-defineExpose({ hasEdits: () => props.sourceFile && sourceValues() !== initialSourceValues });
+defineExpose({ hasEdits: () => props.sourceEntry && sourceValues() !== initialSourceValues });
 const unlimitedBodySize = computed(() => /^0+[kKmMgG]?$/.test(bodySizeText.value));
 function updateBodySize(event: Event) {
   const input = event.target as HTMLInputElement;
@@ -131,6 +137,14 @@ const activePaths = computed(() => [
 ]);
 const hasHTTPProxy = computed(() => activePaths.value.some(path => path.backend_type === "proxy"));
 const hasHTTPSProxy = computed(() => activePaths.value.some(path => path.backend_type === "proxy" && path.upstream_scheme === "https"));
+const locationMatchOptions = {
+  prefix: { label: "前缀", example: "/api/", help: "填写请求路径的开头，例如 /api/ 可匹配 /api/users。" },
+  exact: { label: "精确", example: "/health", help: "填写完整的请求路径，例如 /health 只匹配 /health。" },
+  priority_prefix: { label: "优先前缀 (^~)", example: "/images/", help: "填写请求路径的开头。当它是最长的匹配前缀时，跳过正则匹配。" },
+  regex: { label: "正则 (~)", example: "^/api/", help: "填写区分大小写的正则表达式，例如 ^/api/ 匹配以 /api/ 开头的路径。" },
+  regex_i: { label: "正则忽略大小写 (~*)", example: "^/api/", help: "填写忽略大小写的正则表达式，例如 ^/api/ 也能匹配 /API/users。" },
+  named: { label: "命名路径 (@)", example: "@fallback", help: "填写以 @ 开头的名称，例如 @fallback，供 Nginx 内部跳转使用。" },
+};
 function locationSummary(settings: LocationSettings) {
   if (settings.backend_type === "access") return "访问控制";
   if (settings.backend_type === "static") return `静态文件 → ${settings.static_path || "未选择目录"}`;
@@ -197,6 +211,7 @@ watch(() => [form.group_id, form.inherit_fields, props.groups], syncInherited, {
 watch(
   () => props.rule,
   (rule) => {
+    expandedLocations.clear();
     Object.assign(
       form,
       { listen_type: "ipv4" },
@@ -277,14 +292,22 @@ watch(
     form.locations = rule?.locations
       ? JSON.parse(JSON.stringify(rule.locations))
       : [];
+    for (const location of form.locations) {
+      if (location.name && location.name !== location.path) location.custom_note = true;
+    }
     form.group_id = rule?.group_id ?? (rule ? "" : props.initialGroup);
     form.inherit_fields = rule ? [...(rule.inherit_fields ?? [])] : form.group_id ? inheritanceOptions.map(o => o.key) : [];
     syncInherited();
     form.domains = [...(rule?.domains ?? [])];
-    if (props.sourceFile) initialSourceValues = sourceValues();
+    if (props.sourceEntry) initialSourceValues = sourceValues();
   },
   { immediate: true },
 );
+watchEffect(() => {
+  for (const location of form.locations) {
+    if (!location.custom_note) location.name = location.path;
+  }
+});
 watch(() => form.tls, (tls) => {
   if (tls) form.redirect_to_https = false;
 });
@@ -368,19 +391,37 @@ function createLocationID() {
     .slice(0, 20)
     .padEnd(20, "0");
 }
+function restoreEmptyNote(location: LocationRule) {
+  if (!location.name) delete location.custom_note;
+}
+function toggleLocation(id: string) {
+  if (expandedLocations.has(id)) expandedLocations.delete(id);
+  else expandedLocations.add(id);
+}
+async function removeLocation(location: LocationRule) {
+  const target = location.path.trim() ? `“${location.path}”（${locationMatchOptions[location.match].label}）` : "这条尚未填写匹配路径的规则";
+  if (!await props.confirmAction("删除自定义路径", `确定删除${target}及其设置吗？保存并应用后生效。`)) return;
+  const index = form.locations.indexOf(location);
+  if (index < 0) return;
+  form.locations.splice(index, 1);
+  expandedLocations.delete(location.id);
+  const next = form.locations[index] ?? form.locations[index - 1];
+  await nextTick();
+  document.getElementById(next ? `location-toggle-${next.id}` : "add-location")?.focus();
+}
 async function addLocation() {
   const id = createLocationID();
   form.locations.unshift({
     id,
-    name: `路径 ${form.locations.length + 1}`,
+    name: "",
     enabled: true,
     path: "/api/",
     match: "prefix",
     settings: defaultLocation(),
   });
+  expandedLocations.add(id);
   await nextTick();
   const card = document.getElementById(`location-${id}`);
-  if (card instanceof HTMLDetailsElement) card.open = true;
   card?.closest(".rule-tab-panel")?.scrollTo({ top: 0, behavior: "smooth" });
 }
 </script>
@@ -391,27 +432,22 @@ async function addLocation() {
     <div class="rule-basics-row">
       <div class="field">
         <label for="rule-name">名称</label>
-        <output v-if="sourceFile" id="rule-name">{{ form.name }}</output>
+        <output v-if="sourceEntry" id="rule-name">{{ sourceEntry.file.name }}</output>
         <input v-else id="rule-name" v-model.trim="form.name" class="input" required maxlength="80" autofocus />
       </div>
       <div class="field rule-group-field">
-        <template v-if="sourceFile">
-          <label for="rule-source-file">来源文件</label>
-          <output id="rule-source-file">{{ sourceFile }}</output>
-        </template>
-        <template v-else>
-          <label for="rule-group">所属分组</label>
-          <div class="rule-group-controls">
-            <AppSelect id="rule-group" v-model="ruleGroup" class="select">
-              <option value="">未分组</option>
-              <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}</option>
-            </AppSelect>
-            <div class="checkbox-row rule-enabled" title="启用或停用此规则">
-              <input id="rule-enabled" v-model="form.enabled" type="checkbox" aria-label="启用此规则" />
-              <label for="rule-enabled">启用</label>
-            </div>
+        <label for="rule-group">所属分组</label>
+        <output v-if="sourceEntry" id="rule-group">自定义配置</output>
+        <div v-else class="rule-group-controls">
+          <AppSelect id="rule-group" v-model="ruleGroup" class="select">
+            <option value="">未分组</option>
+            <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}</option>
+          </AppSelect>
+          <div class="checkbox-row rule-enabled" title="启用或停用此规则">
+            <input id="rule-enabled" v-model="form.enabled" type="checkbox" aria-label="启用此规则" />
+            <label for="rule-enabled">启用</label>
           </div>
-        </template>
+        </div>
       </div>
     </div>
       <div v-if="selectedGroup" class="field-help group-inheritance full">
@@ -426,13 +462,13 @@ async function addLocation() {
       <label class="field-label-with-help">监听类型<HelpHint text="IPv6 入口可以转发到 IPv4 后端；需放行对应端口。" /></label>
       <div class="listen-controls">
         <ListenTypePicker v-model="form.listen_type" :disabled="inherits('listen_type')" />
-        <div v-if="sourceFile" class="checkbox-row">
+        <div v-if="sourceEntry" class="checkbox-row">
           <input id="custom-listen-address" type="checkbox" :checked="customListenAddress" @change="toggleCustomListenAddress" />
           <label for="custom-listen-address">自定义监听地址</label>
         </div>
       </div>
     </div>
-    <template v-if="sourceFile && customListenAddress">
+    <template v-if="sourceEntry && customListenAddress">
       <div v-if="form.listen_type !== 'ipv6'" class="field section-content listen-address-field">
         <label for="source-ipv4">IPv4 监听地址</label>
         <input id="source-ipv4" v-model.trim="form.listen_ipv4" class="input" placeholder="0.0.0.0" />
@@ -500,7 +536,7 @@ async function addLocation() {
         </option></AppSelect
       >
     </div>
-    <div v-if="!form.tls && sourceFile" class="field section-content section-right"><label for="source-h2c">明文 HTTP/2</label><input id="source-h2c" v-model="form.cleartext_http2" type="checkbox" /></div>
+    <div v-if="!form.tls && sourceEntry" class="field section-content section-right"><label for="source-h2c">明文 HTTP/2</label><input id="source-h2c" v-model="form.cleartext_http2" type="checkbox" /></div>
     <div v-if="form.tls" class="field section-content section-right">
       <label>HTTP/2</label
       ><label class="checkbox-row"
@@ -581,7 +617,7 @@ async function addLocation() {
     <div v-show="activeTab === 'paths'" id="http-panel-paths" class="rule-tab-panel form-grid rule-form-grid" role="tabpanel" aria-labelledby="http-tab-paths" data-editor-tab="paths">
     <div class="form-section section-actions">
       <span>自定义路径</span><small>例如 /api/ 转发 Java，其他请求使用默认路径</small
-      ><button type="button" class="button compact add-location-button" @click="addLocation">
+      ><button id="add-location" type="button" class="button compact add-location-button" @click="addLocation">
         <PhPlusCircle :size="15" aria-hidden="true" />添加路径
       </button>
     </div>
@@ -590,21 +626,51 @@ async function addLocation() {
       v-if="form.locations.length === 0"
       class="empty-inline full section-content"
     >尚未添加自定义路径，所有请求使用默认路径 /。</div>
-    <details v-for="(location, index) in form.locations" :id="`location-${location.id}`" :key="location.id" class="location-card full section-content">
-      <summary class="path-summary">
-        <strong>{{ location.path || "未填写路径" }}</strong>
-        <span>{{ locationSummary(location.settings) }}</span>
-        <small v-if="!location.enabled">已停用</small>
-      </summary>
-      <div class="location-head">
-        <input v-model.trim="location.name" class="input" placeholder="名称" required maxlength="80" />
-        <AppSelect v-model="location.match" @update:model-value="value => { if (['regex', 'regex_i', 'named'].includes(String(value))) location.settings.upstream_path = ''; }" class="select"><option value="prefix">前缀</option><option value="exact">精确</option><option value="priority_prefix">优先前缀 (^~)</option><option value="regex">正则 (~)</option><option value="regex_i">正则忽略大小写 (~*)</option><option value="named">命名路径 (@)</option></AppSelect>
-        <input v-model="location.path" class="input" placeholder="/api/" aria-label="自定义路径" required />
-        <label class="checkbox-row"><input v-model="location.enabled" type="checkbox" />启用</label>
-        <button type="button" class="button danger compact" @click="form.locations.splice(index, 1)">删除</button>
+    <div v-for="location in form.locations" :id="`location-${location.id}`" :key="location.id"
+      :data-location-id="location.id" class="location-card full section-content" role="group" :aria-labelledby="`location-title-${location.id}`">
+      <div class="location-card-header">
+        <button :id="`location-toggle-${location.id}`" type="button" class="path-summary" :aria-expanded="expandedLocations.has(location.id)"
+          :aria-controls="`location-body-${location.id}`" @click="toggleLocation(location.id)">
+          <span class="path-summary-text">
+            <strong :id="`location-title-${location.id}`">{{ location.path || "未填写路径" }}</strong>
+            <span>{{ locationSummary(location.settings) }}</span>
+          </span>
+        </button>
+        <div class="location-head-actions">
+          <div class="checkbox-row">
+            <input :id="`location-enabled-${location.id}`" v-model="location.enabled" type="checkbox" />
+            <label :for="`location-enabled-${location.id}`">启用</label>
+          </div>
+          <button type="button" class="button danger compact" @click="removeLocation(location)">删除</button>
+        </div>
       </div>
-      <LocationSettingsEditor :model="location.settings" :regex="['regex', 'regex_i', 'named'].includes(location.match)" :upstream-pools="upstreamPools" :rule-auth-enabled="form.authentication.enabled" />
-    </details>
+      <div :id="`location-body-${location.id}`" v-show="expandedLocations.has(location.id)" class="location-card-body">
+        <div class="location-head">
+          <div class="location-head-field">
+            <label :for="`location-match-${location.id}`">匹配方式</label>
+            <AppSelect :id="`location-match-${location.id}`" v-model="location.match" class="select"
+              :aria-description="locationMatchOptions[location.match].help"
+              @update:model-value="value => { if (['regex', 'regex_i', 'named'].includes(String(value))) location.settings.upstream_path = ''; }">
+              <option v-for="(option, value) in locationMatchOptions" :key="value" :value="value">{{ option.label }}</option>
+            </AppSelect>
+          </div>
+          <div class="location-head-field">
+            <label :for="`location-path-${location.id}`">匹配路径</label>
+            <input :id="`location-path-${location.id}`" v-model="location.path" class="input"
+              :placeholder="locationMatchOptions[location.match].example" :aria-description="locationMatchOptions[location.match].help" required />
+          </div>
+          <div class="location-head-field">
+            <label :for="`location-name-${location.id}`">备注</label>
+            <input :id="`location-name-${location.id}`" v-model.trim="location.name" class="input" :placeholder="location.path"
+              aria-description="备注默认跟随匹配路径，清空可恢复默认。" maxlength="80"
+              @input="location.custom_note = true" @blur="restoreEmptyNote(location)" />
+          </div>
+        </div>
+        <LocationSettingsEditor :model="location.settings" :regex="['regex', 'regex_i', 'named'].includes(location.match)"
+          :directory-prefix="['prefix', 'priority_prefix'].includes(location.match) && location.path.endsWith('/')"
+          :upstream-pools="upstreamPools" :rule-auth-enabled="form.authentication.enabled" />
+      </div>
+    </div>
     </section>
     </div>
     <div v-show="activeTab === 'security'" id="http-panel-security" class="rule-tab-panel form-grid rule-form-grid" role="tabpanel" aria-labelledby="http-tab-security" data-editor-tab="security">
@@ -761,14 +827,15 @@ async function addLocation() {
 .rule-modal .rule-form-grid .body-limit-control .input { width: 100%; }
 .rule-modal .rule-form-grid .body-limit-control .input.has-unlimited-hint { padding-right: 105px; }
 .body-limit-hint { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); color: var(--text-muted); font-size: 12px; pointer-events: none; }
-.path-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin: -9px; padding: 9px 12px; min-height: 38px; border-radius: inherit; cursor: pointer; overflow-wrap: anywhere; }
-.path-summary::-webkit-details-marker { display: none; }
+.location-card-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; }
+.location-card-body { padding-top: 8px; }
+.path-summary { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px; min-width: 0; min-height: 30px; padding: 3px 4px; border: 0; border-radius: 5px; background: transparent; color: var(--text); text-align: left; overflow-wrap: anywhere; }
+.path-summary-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
 .path-summary::before { content: ""; width: 6px; height: 6px; flex: none; border: solid var(--text-muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
-.location-card[open] > .path-summary::before { transform: rotate(45deg); }
-.location-card[open] > .path-summary { margin-bottom: 4px; }
+.path-summary[aria-expanded="true"]::before { transform: rotate(45deg); }
 .path-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .path-summary strong { color: var(--accent); }
-.path-summary span, .path-summary small { color: var(--text-muted); font-size: 13px; }
+.path-summary-text > span { color: var(--text-muted); font-size: 13px; font-weight: 600; }
 .rule-group-controls { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .rule-enabled { flex: none; white-space: nowrap; }
 .rule-enabled input { margin: 0; }

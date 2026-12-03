@@ -212,7 +212,7 @@ Linux 的 systemd 服务以 `nginx-web` 用户运行，仅授予 `CAP_NET_BIND_S
 
 ### 可以直接编辑 nginx.conf 吗？
 
-系统生成配置保持只读，常规修改通过结构化表单完成；高级用户可在 Nginx 配置页管理独立的 `custom-*.conf` / `custom-*.stream` 文件，并在应用前执行完整校验。
+系统生成配置保持只读，常规修改通过结构化表单完成；高级用户可在 Nginx 配置页管理独立的 `*.conf` / `*.stream` 文件，并在应用前执行完整校验。
 
 ### 为什么没有流量数据？
 

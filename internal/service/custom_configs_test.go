@@ -13,7 +13,7 @@ func TestCustomConfigCRUD(t *testing.T) {
 	if err != nil || created.Content[len(created.Content)-1:] != "\n" {
 		t.Fatal(created, err)
 	}
-	updated, err := s.SaveCustomConfig(created.Name, domain.CustomConfig{Name: "custom-renamed.conf", Content: "server { return 204; }"})
+	updated, err := s.SaveCustomConfig(created.Name, domain.CustomConfig{Name: "renamed.conf", Content: "server { return 204; }"})
 	if err != nil || len(s.State().CustomConfigs) != 1 || s.State().CustomConfigs[0].Name != updated.Name || !s.State().Dirty {
 		t.Fatal(updated, err)
 	}

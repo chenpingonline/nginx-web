@@ -1,7 +1,7 @@
 import { nextTick, ref } from 'vue';
 
 // Keep every panel mounted so tab changes preserve edits and native validation.
-export function useRuleEditorTabs(initial = 'basic') {
+export function useRuleEditorTabs(initial = 'basic', revealField?: (input: HTMLElement) => void) {
   const activeTab = ref(initial);
   let revealing = false;
   let reporting = false;
@@ -16,6 +16,7 @@ export function useRuleEditorTabs(initial = 'basic') {
     if (revealing) return;
     revealing = true;
     activeTab.value = panel.dataset.editorTab || initial;
+    revealField?.(input);
     for (let parent = input.parentElement; parent && parent !== panel; parent = parent.parentElement) {
       if (parent instanceof HTMLDetailsElement) parent.open = true;
     }

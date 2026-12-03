@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef } from "vue";
-import { parseConfig, editParameters, parameterGroups, locateEditedSite, sourceBlock, replaceSourceRange, type SourceEntry } from "../nginxConfig";
+import { customConfigNamePattern, parseConfig, editParameters, parameterGroups, locateEditedSite, sourceBlockLabel, sourceBlock, replaceSourceRange, type SourceEntry } from "../nginxConfig";
 import { errorMessage, jsonBody, request } from "../api";
 
 import { validateSourceConditions } from "../sourceCondition";
@@ -16,7 +16,7 @@ const error = ref("");
 const parseError = ref("");
 const name = ref(props.entry.file.name);
 const extension = name.value.endsWith(".stream") ? "stream" : "conf";
-const namePattern = String.raw`custom-[A-Za-z0-9][A-Za-z0-9._\-]{0,71}\.${extension}`;
+const namePattern = customConfigNamePattern(extension);
 const file = props.entry.file;
 const source = ref(file.content);
 const selected = shallowRef(props.block?.error ? undefined : props.block);
@@ -142,7 +142,7 @@ async function save(apply = false) {
   <dialog ref="dialog" :class="{'block-dialog': block}" aria-labelledby="source-param-title" @cancel.prevent="confirmReturn ? (confirmReturn = false) : requestClose()">
     <form @submit.prevent="save(($event as SubmitEvent).submitter?.getAttribute('value') === 'apply')">
       <header>
-        <h2 id="source-param-title">{{ create ? "导入配置参数" : (block ? "编辑 · " : "编辑配置参数 · ") + entry.title }}</h2>
+        <h2 id="source-param-title">{{ create ? "导入配置参数" : (block ? "编辑 · " + sourceBlockLabel(block) : "编辑配置参数 · " + entry.file.name) }}</h2>
         <div v-if="confirmReturn" class="actions">
           <span role="status">当前修改尚未保存。</span>
           <button type="button" class="button secondary" @click="confirmReturn = false">继续编辑</button>
@@ -173,7 +173,7 @@ async function save(apply = false) {
         </template>
         <div v-if="create" class="file-name">
           <label for="source-param-name">文件名</label>
-          <input id="source-param-name" v-model.trim="name" class="input" :pattern="namePattern" :title="'文件名须以 custom- 开头、以 .' + extension + ' 结尾'" required :disabled="saving" />
+          <input id="source-param-name" v-model.trim="name" class="input" :pattern="namePattern" :title="'文件名须以 .' + extension + ' 结尾'" required :disabled="saving" />
         </div>
         <div v-if="currentPreview" role="status" class="map-preview">
           <p v-if="currentPreview.moved?.length">将存入全局设置：{{ currentPreview.moved.join("、") }}</p>

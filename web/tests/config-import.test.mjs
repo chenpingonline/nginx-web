@@ -61,8 +61,8 @@ server {
 server { listen 9802; location / { return 204; } }
 `;
   t.mock.method(globalThis, "fetch", () => assert.fail("preview must not save or apply a custom file"));
-  const result = await previewImport(input, "", {custom_configs: [{name: "custom-import.conf", content: "include old.inc;"}]}, "stream");
-  assert.deepEqual(result.sourceForm.entry.file, {name: "custom-import-2.conf", content: input});
+  const result = await previewImport(input, "", {custom_configs: [{name: "import.conf", content: "include old.inc;"}]}, "stream");
+  assert.deepEqual(result.sourceForm.entry.file, {name: "import-2.conf", content: input});
   const {parameterGroups, editParameters} = await vite.ssrLoadModule("/src/nginxConfig.ts");
   const fields = parameterGroups(result.sourceForm.entry).flatMap(g => g.fields);
   assert.deepEqual(fields.filter(f => f.directive === "include").map(f => f.value), ['"maps/blue team.inc"', "snippets/headers.inc"]);
@@ -115,7 +115,7 @@ test("a plain or wrapped HTTP map uses the atomic file import even for an existi
   for (const text of [input, "http { " + input + " }"]) {
     const {sourceForm} = await previewImport(text, "", state, "http");
     assert.equal(sourceForm.entry.file.content.trim(), input);
-    assert.equal(sourceForm.entry.file.name, "custom-import.conf");
+    assert.equal(sourceForm.entry.file.name, "import.conf");
     assert.equal(state.settings.routing.maps[0].default, "old");
   }
 });
@@ -125,11 +125,11 @@ test("HTTP-only managed routing forms do not take ownership of stream routing de
   const input = "map $remote_addr $origin { default 127.0.0.1:9000; }";
   for (const text of [input, "stream { " + input + " }"]) {
     const {sourceForm} = await previewImport(text, "", {}, "stream");
-    assert.equal(sourceForm.entry.file.name, "custom-import.stream");
+    assert.equal(sourceForm.entry.file.name, "import.stream");
     assert.equal(sourceForm.entry.file.content.trim(), input);
   }
   const {sourceForm} = await previewImport("http { gzip on; gzip_types text/plain; }", "", {}, "stream");
-  assert.equal(sourceForm.entry.file.name, "custom-import.conf");
+  assert.equal(sourceForm.entry.file.name, "import.conf");
 });
 
 test("preserves additional module directives when the pasted wrapper or site identifies the context", async () => {
@@ -151,7 +151,7 @@ test("infers the scope of included handlers and offers a choice for ambiguous si
     const fragment = configFragment(text, parseConfig(text), "http");
     assert.equal(fragment.scope, "stream");
     assert.equal(fragment.sharedScope, false);
-    assert.equal((await previewImport(text, "", state, "http")).sourceForm.entry.file.name, "custom-import.stream");
+    assert.equal((await previewImport(text, "", state, "http")).sourceForm.entry.file.name, "import.stream");
   }
   const shared = "server { listen 19072; include handler.inc; }";
   for (const scope of ["http", "stream"]) {
@@ -159,7 +159,7 @@ test("infers the scope of included handlers and offers a choice for ambiguous si
     assert.equal(fragment.sharedScope, true);
     assert.equal(fragment.scope, scope);
     assert.equal((await previewImport(shared, "", state, scope)).sourceForm.entry.file.name,
-      scope === "http" ? "custom-import.conf" : "custom-import.stream");
+      scope === "http" ? "import.conf" : "import.stream");
   }
   for (const [prefix, scope, page] of [["up", "http", "stream"], ["stream", "stream", "http"]]) {
     const pool = `upstream fnproxy_${prefix}_abcdef123456 { server 127.0.0.1:9800; }`;
@@ -179,14 +179,53 @@ test("automatic creation commits the complete verified preview once", async t =>
   t.mock.method(globalThis, "fetch", async (url, init) => {
     paths.push(url);
     const draft = JSON.parse(init.body);
-    assert.equal(draft.new_file_name, "custom-site.conf");
+    assert.equal(draft.new_file_name, "site.conf");
+    assert.equal(draft.rules[0].name, "site.conf");
+    assert.deepEqual(draft.rules[0].domains, ["form.test"]);
     assert.equal(draft.rules[0].inherit_nginx_body_size, true);
     assert.equal(draft.rules[0].root_location.inherit_proxy_defaults, true);
     if (url.endsWith("/save")) assert.deepEqual(draft.expected, [site]);
     return Response.json([site]);
   });
-  assert.deepEqual(await createCustomConfig({name:"custom-site.conf", content:site}, emptyState), {kind:"rules", count:1, pools:0});
+  assert.deepEqual(await createCustomConfig({name:"site.conf", content:site}, emptyState), {kind:"rules", count:1, pools:0});
   assert.deepEqual(paths, ["/api/config-import/preview", "/api/config-import/save"]);
+});
+
+test("a named stream file supplies the display name for each converted listener", async t => {
+  const sites = [18101, 18102].map(port => `server {listen ${port}; proxy_pass 127.0.0.1:18103;}`);
+  const file = {name: "custom-two.stream", content: sites.join("\n")};
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.ok(url.endsWith("/preview") || url.endsWith("/save"));
+    const {streams} = JSON.parse(init.body);
+    assert.deepEqual(streams.map(rule => [rule.name, rule.listen_port]), [[file.name, 18101], [file.name, 18102]]);
+    assert.notEqual(streams[0].id, streams[1].id);
+    return Response.json(sites);
+  });
+  const result = await createCustomConfig(file, emptyState);
+  assert.equal(result.kind, "rules");
+  assert.equal(result.count, 2);
+});
+
+test("automatic creation accepts a reordered root while preserving regex location precedence", async t => {
+  const head = "server { listen 19801; server_name files.test; ";
+  const listing = "location ^~ /json/ { alias /srv/files/; autoindex on; autoindex_format json; autoindex_exact_size off; autoindex_localtime on; charset utf-8; }";
+  const root = "location / { root /srv/files; }";
+  const first = "location ~ ^/a { return 201; }";
+  const second = "location ~ ^/abc { return 202; }";
+  const input = {name: "custom-files.conf", content: head + listing + first + root + second + "}"};
+  let rendered = head + root + listing + first + second + "}";
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith("/custom-configs")) {
+      assert.equal(JSON.parse(init.body).content, input.content);
+      return Response.json(input);
+    }
+    assert.ok(url.endsWith("/preview") || url.endsWith("/save"));
+    assert.equal(JSON.parse(init.body).rules[0].locations[0].settings.autoindex_exact_size, false);
+    return Response.json([rendered]);
+  });
+  assert.equal((await createCustomConfig(input, emptyState)).kind, "rules");
+  rendered = head + root + listing + second + first + "}";
+  assert.equal((await createCustomConfig(input, emptyState)).kind, "file");
 });
 
 test("mixed files, syntax errors and lossy rendering keep the whole original", async t => {

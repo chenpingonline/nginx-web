@@ -106,6 +106,6 @@ onBeforeUnmount(close);
 .help-hint:hover,.help-hint[aria-expanded="true"],.help-hint:focus-visible { border-color: var(--accent); color: var(--accent); outline: none; }
 .help-hint:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent); }
 .help-hint-popover { position: fixed; z-index: 10000; width: max-content; max-width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface-solid); color: var(--text); box-shadow: 0 10px 28px rgb(0 0 0 / 20%); font-size: 12px; font-weight: 400; line-height: 1.5; text-align: left; white-space: normal; overflow-wrap: anywhere; }
-.help-hint-popover.wide { width: min(500px, calc(100vw - 16px)); }
-.help-hint-popover :deep(.example-path) { min-width: 0; }
+.help-hint-popover.wide { max-width: min(500px, calc(100vw - 16px)); }
+.help-hint-popover :deep(.example-path) { width: 640px; min-width: 0; max-width: 100%; }
 </style>

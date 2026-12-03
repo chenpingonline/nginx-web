@@ -1,5 +1,5 @@
 import { parseQuantity, requestBodySizeFields, type QuantityUnit } from "./nginxQuantity.ts";
-import type { CustomConfig, LocationSettings } from "./types";
+import type { CustomConfig, LocationRule, LocationSettings } from "./types";
 
 interface Directive {
   words: string[];
@@ -203,6 +203,14 @@ function rootStaticPath(server: Directive[], directives: Directive[]): string | 
     ?? server.find(node => node.words[0] === "root")?.words[1];
 }
 
+export function customConfigNamePattern(extension?: "conf" | "stream") {
+  return String.raw`[A-Za-z0-9][A-Za-z0-9._\-]{0,78}\.${extension ?? "(conf|stream)"}`;
+}
+
+export function sourceBlockLabel(entry: SourceEntry) {
+  return `${entry.file.name} · 第 ${entry.line} 行`;
+}
+
 export function sourceEntries(files: CustomConfig[]): SourceEntry[] {
   return files.flatMap((file) => {
     const entries: SourceEntry[] = [];
@@ -400,13 +408,50 @@ const gatewayParams: Record<string,string[]> = {
   scgi: ["CONTENT_LENGTH $content_length", "SCGI 1", "REQUEST_METHOD $request_method", "REQUEST_URI $request_uri", "QUERY_STRING $query_string", ...requestParams.slice(1)],
 };
 const managedHTTPPool = /^fnproxy_up_([a-f0-9]{12,64})$/;
-function convertLocation(node: Directive, pools: ReadonlyMap<string, string>, staticRoot = "", indexFiles = ["index.html"], preservePoolNames = false) {
+const locationModifiers = new Map([["=", "exact"], ["~", "regex"], ["~*", "regex_i"], ["^~", "priority_prefix"]]);
+function locationMatch(words: string[]) {
+  return words.length === 2 ? (words[1].startsWith("@") ? "named" : "prefix") : locationModifiers.get(words[1]);
+}
+const locationNotePrefix = "# nginx-web-note: ";
+function locationNoteBefore(source: string, node: Directive) {
+  const end = source.lastIndexOf("\n", node.start - 1) + 1;
+  if (!end || source.slice(end, node.start).trim()) return;
+  const start = source.lastIndexOf("\n", end - 2) + 1;
+  const line = source.slice(start, end).trim();
+  if (!line.startsWith(locationNotePrefix)) return;
+  try {
+    const name: unknown = JSON.parse(line.slice(locationNotePrefix.length));
+    if (typeof name === "string" && name.trim()) return { start, end, name };
+  } catch { /* An unrelated or malformed comment belongs to the user. */ }
+}
+// Plain source files have no form metadata. Attach each override to its location.
+export function withSourceLocationNotes(block: string, locations: LocationRule[]) {
+  const notes = new Map(locations.filter(l => l.custom_note || (l.name && l.name !== l.path))
+    .map(l => [l.match + " " + l.path.trim(), l.name]));
+  if (!notes.size && !block.includes(locationNotePrefix)) return block;
+  const nodes = parseConfig(block)[0]?.children ?? [];
+  const newline = block.includes("\r\n") ? "\r\n" : "\n";
+  for (const node of nodes.slice().reverse()) {
+    if (node.words[0] !== "location") continue;
+    const old = locationNoteBefore(block, node);
+    const note = notes.get(locationMatch(node.words) + " " + node.words.at(-1));
+    if (note === old?.name) continue;
+    const line = block.lastIndexOf("\n", node.start - 1) + 1;
+    const indent = block.slice(line, node.start);
+    const inline = !!indent.trim();
+    const start = old?.start ?? (inline ? node.start : line);
+    const end = old?.end ?? start;
+    const comment = note ? (inline ? newline : "") + (inline ? "    " : indent) + locationNotePrefix +
+      JSON.stringify(note) + newline + (inline ? "    " : "") : "";
+    block = block.slice(0, start) + comment + block.slice(end);
+  }
+  return block;
+}
+function convertLocation(source: string, node: Directive, pools: ReadonlyMap<string, string>, staticRoot = "", indexFiles = ["index.html"], preservePoolNames = false) {
+  const note = locationNoteBefore(source, node)?.name;
   const [, ...args] = node.words;
   const path = args[args.length - 1];
-  const modifiers = new Map([["=", "exact"], ["~", "regex"], ["~*", "regex_i"], ["^~", "priority_prefix"]]);
-  const match = args.length === 1
-    ? (path.startsWith("@") ? "named" : "prefix")
-    : modifiers.get(args[0]);
+  const match = locationMatch(node.words);
   if (
     !match ||
     !node.children ||
@@ -457,6 +502,8 @@ function convertLocation(node: Directive, pools: ReadonlyMap<string, string>, st
   const params: string[] = [];
   const gatewayValues: NonNullable<LocationSettings["gateway_params"]> = [];
   const seen = new Set<string>();
+  const directoryListing = settings.backend_type === "static" &&
+    node.children.some(child => child.words[0] === "autoindex" && child.words[1] === "on");
   for (const d of node.children) {
     const [name, value] = d.words;
     if (d === handler && !isProxy) continue;
@@ -544,8 +591,11 @@ function convertLocation(node: Directive, pools: ReadonlyMap<string, string>, st
     else if (preservePoolNames && name === "limit_req" && /^zone=[A-Za-z_]\w*$/.test(value)) settings.limit_req_zone = value.slice(5);
     else if (preservePoolNames && name === "limit_req_status" && /^[45]\d{2}$/.test(value)) settings.limit_req_status = Number(value);
     else if (name === "autoindex" && settings.backend_type === "static" && ["on","off"].includes(value)) settings.autoindex = value === "on";
-    else if (name === "charset" && settings.backend_type === "static" && value.toLowerCase() === "utf-8" &&
-      node.children.some(child => child.words[0] === "autoindex" && child.words[1] === "on")) continue;
+    else if (directoryListing && name === "autoindex_format" && (value === "html" || value === "xml" || value === "json" || value === "jsonp"))
+      settings.autoindex_format = value;
+    else if (directoryListing && (name === "autoindex_exact_size" || name === "autoindex_localtime") && (value === "on" || value === "off"))
+      settings[name] = value === "on";
+    else if (directoryListing && name === "charset" && value.toLowerCase() === "utf-8") continue;
     else if (name === "ssi" && ["on","off"].includes(value)) settings.ssi = value === "on";
     else if (name === "sub_filter_once" && hasSubFilter && ["on","off"].includes(value)) settings.sub_filter_once = value === "on";
     else if (settings.dav && name === "create_full_put_path" && ["on","off"].includes(value)) settings.dav.create_full_put_path = value === "on";
@@ -635,7 +685,7 @@ function convertLocation(node: Directive, pools: ReadonlyMap<string, string>, st
   if (settings.basic_auth_file && !settings.basic_auth) unsupported(node);
   if (settings.upstream_scheme === "https" && isProxy && settings.proxy_ssl_server_name === undefined)
     settings.proxy_ssl_server_name = false;
-  return { id: newID(), name: path, path, match, enabled: true, settings };
+  return { id: newID(), name: note ?? path, ...(note && {custom_note: true}), path, match, enabled: true, settings };
 }
 function parseBodySize(node?: Directive) {
   if (!node) return requestBodySizeFields("1m");
@@ -659,7 +709,7 @@ export function importBlocks(source: string, target: string, firstLine = 1, pool
   if (!blocks.length) throw new Error("请输入 server 或 location 配置块");
   if (blocks.length === 1 && blocks[0].words[0] === "location") {
     if (!target) throw new Error("请选择目标代理");
-    return { target, location: convertLocation(blocks[0], pools) };
+    return { target, location: convertLocation(source, blocks[0], pools) };
   }
   const rules = blocks.map((block) => {
     if (block.words.join(" ") !== "server" || !block.children)
@@ -723,10 +773,10 @@ export function importBlocks(source: string, target: string, firstLine = 1, pool
     if (tls ? !certID || key !== cert.replace(/fullchain\.pem$/, "privkey.pem") : !!(cert || key || (http2 && !preserveOmissions)))
       throw new UnsupportedFormError(block.line, "HTTPS 规则需要目标机已导入的证书和匹配的私钥路径");
     if (catchAll && domains.join(" ") !== "_") throw new UnsupportedFormError(block.line, "默认站点域名无法完整还原");
-    const locations = paths.map(path => convertLocation(path, pools, staticRoot, indexFiles, preserveOmissions));
+    const locations = paths.map(path => convertLocation(source, path, pools, staticRoot, indexFiles, preserveOmissions));
     if (staticRoot && !redirectPort && !locations.some(l => l.path === "/" && ["prefix", "priority_prefix"].includes(l.match))) {
       // A server-level root also serves requests unmatched by explicit locations.
-      locations.unshift(convertLocation({...block, words: ["location", "/"], children: []}, pools, staticRoot, indexFiles));
+      locations.unshift(convertLocation("", {...block, words: ["location", "/"], children: []}, pools, staticRoot, indexFiles));
     }
     if ((staticRoot || indexFiles) && !locations.some(l => l.settings.backend_type === "static"))
       throw new UnsupportedFormError(block.line, "静态目录和首页需要对应的静态文件路径");
@@ -861,14 +911,15 @@ function patchSourceFields(original: string, before: string, after: string): str
   for (const edit of edits.sort((a,b) => b.start-a.start)) original = original.slice(0,edit.start)+edit.text+original.slice(edit.end);
   return original;
 }
-export function updateSourceBlock(source: ReturnType<typeof sourceBlock>["source"], rendered: string, baseline?: string) {
+export function updateSourceBlock(source: ReturnType<typeof sourceBlock>["source"], rendered: string, baseline?: string, locations?: LocationRule[]) {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   const bytes = encoder.encode(source.expected);
   const original = decoder.decode(bytes.subarray(source.start, source.end));
+  const replace = (block: string) => replaceSourceRange(source, locations ? withSourceLocationNotes(block, locations) : block);
   if (baseline) {
     const patched = patchSourceFields(original,baseline,rendered);
-    if (patched !== undefined) return replaceSourceRange(source,patched);
+    if (patched !== undefined) return replace(patched);
   }
   const tracking = parseConfig(original)[0].children?.find(n => n.words[0] === "set" && n.words[1] === "$fnproxy_rule_id");
   // Change only the generated tracking directive. Its line can now also
@@ -882,7 +933,7 @@ export function updateSourceBlock(source: ReturnType<typeof sourceBlock>["source
     else
       block = block.slice(0, generated.start) + (tracking ? original.slice(tracking.start, tracking.end) : "") + block.slice(generated.end);
   }
-  return replaceSourceRange(source, block);
+  return replace(block);
 }
 
 export function sourceRuleCandidate(entry: SourceEntry, rules: import("./types").ProxyRule[], pools: ReadonlyMap<string, string> = new Map()) {
@@ -895,18 +946,21 @@ export function sourceRuleCandidate(entry: SourceEntry, rules: import("./types")
     return { source, raw, rule: candidate, generated: false };
   }
   const tracking = nodes.find(n => n.words[0] === "set" && n.words[1] === "$fnproxy_rule_id")!;
+  const original = rules.find(r => r.id === originalID);
+  let staticImportError: UnsupportedFormError | undefined;
   // Generated static sites carry their root and proxy settings in each location.
-  if (nodes.some(n => n.words[0] === "location" && n.children?.some(d => d.words[0] === "root"))) {
+  if (entry.staticPath || nodes.some(n => n.words[0] === "location" && n.children?.some(d => d.words[0] === "root" || d.words[0] === "alias"))) {
     const offset = entry.start!;
     const withoutTracking = raw.slice(0, tracking.start - offset) + raw.slice(tracking.start - offset, tracking.end - offset).replace(/[^\n]/g, " ") + raw.slice(tracking.end - offset);
     try {
       const candidate = importBlocks(withoutTracking, "", entry.line, pools, true).rules?.[0];
       if (candidate) return { source, raw, rule: candidate, generated: false };
-    } catch {
-      // TLS and other managed directives can still be restored from the original rule below.
+    } catch (error) {
+      if (!(error instanceof UnsupportedFormError) || !original) throw error;
+      // Managed directives may still be restored exactly from the original rule.
+      staticImportError = error;
     }
   }
-  const original = rules.find(r => r.id === originalID);
   const listens = nodes.filter(n => n.words[0] === "listen");
   const addresses = listens.map(n => n.words[1]);
   const port = Number(addresses[0]?.split(":").pop());
@@ -916,8 +970,14 @@ export function sourceRuleCandidate(entry: SourceEntry, rules: import("./types")
   const target = /^(https?):\/\/(\[[\da-f:]+\]|[\w.-]+):(\d+)(\/[a-zA-Z0-9/._~+\-]*)?$/i.exec(directive("proxy_pass") || "");
   const backend = target ? { upstream_scheme: target[1], upstream_host: target[2].replace(/^\[|\]$/g, ""), upstream_port: Number(target[3]), upstream_pool_id: "" } : {};
   const cert = args("ssl_certificate")[0]?.match(/\/([^/]+)\/fullchain\.pem$/)?.[1] ?? "";
+  const locations = original?.locations?.map(location => {
+    const node = nodes.find(n => n.words[0] === "location" && locationMatch(n.words) === location.match && n.words.at(-1) === location.path);
+    if (!node) return location;
+    const note = locationNoteBefore(entry.file.content, node)?.name;
+    return { ...location, name: note ?? location.path, custom_note: note ? true : undefined };
+  });
   const rule = {
-    ...original, id: newID(), group_id: "", inherit_fields: [], enabled: true, domains, name: domains[0],
+    ...original, locations, id: newID(), group_id: "", inherit_fields: [], enabled: true, domains, name: domains[0],
     listen_port: port, listen_type: addresses.length === 2 ? "dual" : addresses[0]?.startsWith("[") ? "ipv6" : "ipv4",
     tls: listens.some(n => n.words.includes("ssl")), http2: args("http2")[0] === "on", certificate_id: cert,
     ...parseBodySize(nodes.find(n => n.words[0] === "client_max_body_size")),
@@ -930,5 +990,5 @@ export function sourceRuleCandidate(entry: SourceEntry, rules: import("./types")
     send_timeout_seconds: directiveQuantity(directive("proxy_send_timeout") || "0", "seconds", root.find(d => d.words[0] === "proxy_send_timeout") ?? nodes[0]),
     ...backend, root_location: { ...original?.root_location, ...backend, ...(target && { upstream_path: target[4] ?? "" }) },
   };
-  return { source, raw, rule, generated: true };
+  return { source, raw, rule, generated: true, staticImportError };
 }

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -212,7 +214,10 @@ func TestDashboardListsCustomServersAndScopesTheirRequests(t *testing.T) {
 	httpFile := domain.CustomConfig{Name: "custom-http.conf", Content: `upstream api {server 127.0.0.1:8080;}
 server {listen 19080; listen [::]:19080; server_name first.test; location / {proxy_pass http://api;} }
 server {listen 19080; server_name second.test; return 204;}`}
-	streamFile := domain.CustomConfig{Name: "custom-dns.stream", Content: `server {listen 127.0.0.1:19053 udp; proxy_pass 127.0.0.1:53;}`}
+	streamFile := domain.CustomConfig{Name: "dns.stream", Content: fmt.Sprintf("server {listen 127.0.0.1:19053 udp;\naccess_log %s fnproxy_stream_metrics_copied;\nproxy_pass 127.0.0.1:53;}", s.paths.StreamMetricsLog())}
+	if err := os.WriteFile(filepath.Join(s.paths.NginxConfD, streamFile.Name), []byte(streamFile.Content), 0600); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UTC()
 	if err := s.store.Update(func(st *State) error {
 		st.CustomConfigs = []domain.CustomConfig{httpFile, streamFile}
@@ -233,9 +238,16 @@ server {listen 19080; server_name second.test; return 204;}`}
 		if r.ConfigState != "applied" {
 			t.Fatalf("rule not applied: %+v", r)
 		}
-		rows[r.Name] = r
+		if r.Name != r.SourceFile {
+			t.Fatalf("custom rule name %q differs from source %q", r.Name, r.SourceFile)
+		}
+		if len(r.EntryURLs) > 0 {
+			rows[r.EntryURLs[0]] = r
+		} else {
+			rows[r.SourceFile] = r
+		}
 	}
-	first := rows["first.test"]
+	first := rows["http://first.test:19080"]
 	if first.Target != "api" || len(first.EntryURLs) != 1 || first.EntryURLs[0] != "http://first.test:19080" || rows[streamFile.Name].Protocol != "UDP" {
 		t.Fatal(rows)
 	}
@@ -264,6 +276,13 @@ server {listen 19080; server_name second.test; return 204;}`}
 		t.Fatal(err)
 	}
 	d = s.Dashboard(60, "")
+	snapshot, err := s.Config()
+	if err != nil || !slices.Contains(snapshot.CustomFiles, streamFile.Name) {
+		t.Fatalf("missing applied source after draft deletion: %v, %v", snapshot.CustomFiles, err)
+	}
+	if !slices.Equal(d.StreamMetrics.LoggingRules, []string{rows[streamFile.Name].ID}) {
+		t.Fatalf("custom stream log attributed to wrong rule: %v", d.StreamMetrics.LoggingRules)
+	}
 	if len(d.Rules) != 4 {
 		t.Fatal(d.Rules)
 	}

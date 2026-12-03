@@ -90,8 +90,9 @@ type CertificateInput struct {
 }
 
 type ConfigSnapshot struct {
-	Master string            `json:"master"`
-	Files  map[string]string `json:"files"`
+	CustomFiles []string          `json:"custom_files,omitempty"`
+	Master      string            `json:"master"`
+	Files       map[string]string `json:"files"`
 }
 
 func New(paths Paths) (*AppService, error) {
@@ -782,7 +783,7 @@ func (s *AppService) NginxStart() (ApplyResult, error) {
 		}
 	}
 	applied, _ := s.appliedState(s.State())
-	return s.nginx.Start(applied.Rules...)
+	return s.nginx.Start(applied)
 }
 
 func (s *AppService) NginxStop() (ApplyResult, error) {
@@ -799,7 +800,7 @@ func (s *AppService) NginxReload() (ApplyResult, error) {
 		}
 	}
 	applied, _ := s.appliedState(s.State())
-	return s.nginx.Reload(applied.Rules...)
+	return s.nginx.Reload(applied)
 }
 
 func (s *AppService) NginxTest() (ApplyResult, error) {
@@ -1030,7 +1031,15 @@ func (s *AppService) Config() (ConfigSnapshot, error) {
 		}
 		files[entry.Name()] = string(data)
 	}
-	return ConfigSnapshot{Master: string(master), Files: files}, nil
+	snapshot := ConfigSnapshot{Master: string(master), Files: files}
+	if applied, known := s.appliedState(s.State()); known {
+		for _, custom := range applied.CustomConfigs {
+			if _, present := files[custom.Name]; present {
+				snapshot.CustomFiles = append(snapshot.CustomFiles, custom.Name)
+			}
+		}
+	}
+	return snapshot, nil
 }
 
 func (s *AppService) ClearCache() error {

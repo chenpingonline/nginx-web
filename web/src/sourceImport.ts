@@ -1,4 +1,4 @@
-import { formMetadataStart, parseConfig, sourceEntries, type SourceEntry } from "./nginxConfig";
+import { customConfigNamePattern, formMetadataStart, parseConfig, sourceEntries, type SourceEntry } from "./nginxConfig";
 import type { CustomConfig } from "./types";
 
 type Scope = "http" | "stream";
@@ -145,8 +145,10 @@ export function sourceImportMode(nodes: Node[], scope: Scope, fallback = false, 
   }
 }
 
+const httpFileName = new RegExp(`^${customConfigNamePattern("conf")}$`);
+
 export function sourceTargets(files: CustomConfig[]): SourceEntry[] {
-  return files.filter(file => /^custom-[A-Za-z0-9][A-Za-z0-9._-]{0,71}\.conf$/.test(file.name)).flatMap(file => {
+  return files.filter(file => httpFileName.test(file.name)).flatMap(file => {
     const hasMetadata = file.content.includes("# nginx-web-form-v1 ");
     return sourceEntries([file]).filter(entry => !entry.error && !entry.disabled && (!hasMetadata || formMetadataStart(file.content, entry.start) === undefined));
   });
@@ -167,8 +169,8 @@ export function sourceImportPlan(text: string, nodes: Node[], scope: Scope, file
   if (mode === "file") {
     const extension = scope === "http" ? ".conf" : ".stream";
     const names = new Set(files.map(f => f.name.toLowerCase()));
-    let name = "custom-import" + extension;
-    for (let n = 2; names.has(name); n++) name = "custom-import-" + n + extension;
+    let name = "import" + extension;
+    for (let n = 2; names.has(name); n++) name = "import-" + n + extension;
     return { entry: { file: { name, content: text }, title: name } };
   }
   const key = typeof target === "string" ? target : targetKey(target);

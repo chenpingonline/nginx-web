@@ -155,6 +155,9 @@ export interface LocationSettings {
   static_alias: boolean;
   index_files: string[];
   autoindex: boolean;
+  autoindex_format?: "html" | "xml" | "json" | "jsonp";
+  autoindex_exact_size?: boolean;
+  autoindex_localtime?: boolean;
   expires: string;
   try_files: string[];
   return_code: number;
@@ -194,6 +197,7 @@ export interface LocationSettings {
 export interface LocationRule {
   id: string;
   name: string;
+  custom_note?: boolean;
   enabled: boolean;
   path: string;
   match: "prefix" | "priority_prefix" | "exact" | "regex" | "regex_i" | "named";
@@ -543,6 +547,7 @@ export interface DashboardData {
   };
 }
 export interface GeneratedConfig {
+  custom_files?: string[];
   master: string;
   files: Record<string, string>;
 }

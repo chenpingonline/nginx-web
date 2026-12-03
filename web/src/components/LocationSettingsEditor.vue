@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import NginxQuantityInput from "./NginxQuantityInput.vue";
-import { computed, onBeforeUnmount, ref, useId } from "vue";
+import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
 import { TrimApp } from "@trimjs/web-app";
 import AppSelect from "./AppSelect.vue";
 import NginxListInput from "./NginxListInput.vue";
@@ -15,6 +15,7 @@ const props = defineProps<{
   upstreamPools: UpstreamPool[];
   root?: boolean;
   regex?: boolean;
+  directoryPrefix?: boolean;
   ruleAuthEnabled?: boolean;
 }>();
 
@@ -77,9 +78,33 @@ const backendHelp = computed(() => ({
   status: "显示 Nginx 的活动连接和请求统计，请限制访问范围。",
 })[props.model.backend_type]);
 const pickingDirectory = ref(false);
+function aliasDirectoryPath(path: string) {
+  if (props.model.static_alias && (props.root || props.directoryPrefix) && path && !path.endsWith("/")) return path + "/";
+  return path;
+}
+function setStaticAlias(event: Event) {
+  props.model.static_alias = (event.target as HTMLInputElement).checked;
+  props.model.static_path = aliasDirectoryPath(props.model.static_path);
+}
 const upstreamPathId = useId();
 const staticAliasId = `static-alias-${useId()}`;
 const autoindexId = useId();
+const listingFormats = ["html", "xml", "json", "jsonp"] as const;
+const listingOptions = [
+  {key: "autoindex_exact_size", label: "HTML 文件大小", inherit: "沿用上级（默认按字节）", on: "按字节显示（如 12288）", off: "自动换算（K/M/G）"},
+  {key: "autoindex_localtime", label: "HTML 修改时间", inherit: "沿用上级（默认 UTC）", on: "服务器本地时间", off: "UTC"},
+] as const;
+const customListing = ref(false);
+watch(() => props.model, model => {
+  customListing.value = !!model.autoindex_format || listingOptions.some(({key}) => model[key] != null);
+}, { immediate: true });
+function toggleListingOptions(event: Event) {
+  customListing.value = (event.target as HTMLInputElement).checked;
+  if (!customListing.value) {
+    delete props.model.autoindex_format;
+    for (const {key} of listingOptions) delete props.model[key];
+  }
+}
 const openingAuthorization = ref(false);
 const directoryError = ref("");
 let disposed = false;
@@ -145,7 +170,7 @@ async function directoryAction(action: "select" | "authorize") {
     const path = paths?.[0];
     if (!path) return; // Cancellation preserves the current directory.
     if (!path.startsWith("/") || /[\0\r\n]/.test(path)) throw new Error("选择器未返回有效的 NAS 绝对路径，请手动填写目录。");
-    props.model.static_path = path;
+    props.model.static_path = aliasDirectoryPath(path);
   } catch (error) {
     if (!disposed) directoryError.value = error instanceof Error ? error.message : (action === "authorize" ? "无法打开授权目录选择器，请在应用中心的 nginx-web 设置中添加目录授权。" : "目录选择失败，请重试或手动填写目录。");
   } finally {
@@ -200,45 +225,75 @@ async function directoryAction(action: "select" | "authorize") {
     </div>
 
     <template v-if="model.backend_type === 'static'">
-      <div class="field full">
-        <label>静态目录</label>
-        <div class="static-directory-control">
-          <input v-model.trim="model.static_path" class="input" aria-label="静态目录" :placeholder="exampleRoot" required />
-          <button v-if="!standalone" type="button" class="button" :disabled="pickingDirectory || openingAuthorization" @click="selectDirectory">{{ pickingDirectory ? "选择中…" : "选择目录" }}</button>
+      <section class="location-settings static-section full" :aria-labelledby="staticAliasId + '-heading'">
+        <h4 :id="staticAliasId + '-heading'" class="static-section-heading full">文件查找</h4>
+        <div class="field full static-file-field static-directory-field">
+          <label :for="staticAliasId + '-path'">静态目录</label>
+          <div class="static-directory-picker">
+            <input :id="staticAliasId + '-path'" v-model.trim="model.static_path" class="input" :placeholder="exampleRoot" required />
+            <button v-if="!standalone" type="button" class="button" :disabled="pickingDirectory || openingAuthorization" @click="selectDirectory">{{ pickingDirectory ? "选择中…" : "选择目录" }}</button>
+          </div>
+          <span v-if="standalone" class="field-help">{{ container ? "填写已挂载到容器内的目录，例如 /mnt/www。" : "填写服务器上的目录，例如 /srv/www，并在服务配置中允许访问该目录。" }}</span>
+          <span v-else class="field-help">静态目录需先授权给 nginx-web。<button type="button" class="directory-authorization-link" :disabled="pickingDirectory || openingAuthorization" @click="openAuthorization">{{ openingAuthorization ? "打开中…" : "前往授权" }}</button></span>
+          <span v-if="directoryError" class="field-error" role="alert">{{ directoryError }}</span>
+          <div v-if="!root" class="checkbox-row static-alias-option">
+            <input :id="staticAliasId" :checked="model.static_alias" type="checkbox" @change="setStaticAlias" />
+            <span class="checkbox-label-with-help">
+              <label :for="staticAliasId">使用 alias（否则 root）</label>
+              <HelpHint label="查看 alias 与 root 的区别" wide>
+                <div class="alias-help-content">
+                  <strong>配置示例（前缀匹配）</strong>
+                  <div>自定义路径：<code>/images/</code></div>
+                  <div>静态目录：<code>{{ exampleRoot }}/</code></div>
+                  <p>访问 <code>/images/logo.png</code> 时读取：</p>
+                  <div class="alias-result"><span>不勾选（root）：</span><code>{{ exampleRoot }}/images/logo.png</code></div>
+                  <div class="alias-result"><span>勾选（alias）：</span><code>{{ exampleRoot }}/logo.png</code></div>
+                </div>
+              </HelpHint>
+            </span>
+          </div>
         </div>
-        <span v-if="standalone" class="field-help">{{ container ? "填写已挂载到容器内的目录，例如 /mnt/www。" : "填写服务器上的目录，例如 /srv/www，并在服务配置中允许访问该目录。" }}</span>
-        <span v-else class="field-help">静态目录需先授权给 nginx-web。<button type="button" class="directory-authorization-link" :disabled="pickingDirectory || openingAuthorization" @click="openAuthorization">{{ openingAuthorization ? "打开中…" : "前往授权" }}</button></span>
-        <span v-if="directoryError" class="field-error" role="alert">{{ directoryError }}</span>
-      </div>
-      <div class="checkbox-row field">
-        <input :id="staticAliasId" v-model="model.static_alias" type="checkbox" />
-        <span class="checkbox-label-with-help">
-          <label :for="staticAliasId">使用 alias（否则 root）</label>
-          <HelpHint label="查看 alias 与 root 的区别" wide>
-            <div class="alias-help-content">
-              <strong>配置示例（前缀匹配）</strong>
-              <div>自定义路径：<code>/images/</code></div>
-              <div>静态目录：<code>{{ exampleRoot }}/</code></div>
-              <p>访问 <code>/images/logo.png</code> 时读取：</p>
-              <div>不勾选（root）：<code>{{ exampleRoot }}/images/logo.png</code></div>
-              <div>勾选（alias）：<code>{{ exampleRoot }}/logo.png</code></div>
-            </div>
-          </HelpHint>
-        </span>
-      </div>
-      <div class="checkbox-row field">
-        <input :id="autoindexId" v-model="model.autoindex" type="checkbox" />
-        <span class="checkbox-label-with-help">
-          <label :for="autoindexId">开启目录浏览</label>
-          <HelpHint label="查看目录浏览说明" text="目录中没有首页文件时，访客可以查看文件和子目录列表。列表页会自动使用 UTF-8 显示中文名称。" />
-        </span>
-      </div>
-      <div class="field"><label>首页文件</label><NginxListInput v-model="model.index_files" directive="index" aria-label="首页文件" class="input static-option-input" /></div>
-      <div class="field"><label :for="tryFilesId">Try Files</label><NginxListInput v-model="model.try_files" directive="try_files" aria-label="Try Files" class="input static-option-input" :id="tryFilesId" placeholder="$uri $uri/ /index.html" /></div>
+        <div class="field static-file-field"><label :for="autoindexId + '-index'">首页文件</label><NginxListInput :id="autoindexId + '-index'" v-model="model.index_files" directive="index" class="input" /></div>
+        <div class="field static-file-field"><label :for="tryFilesId">Try Files</label><NginxListInput v-model="model.try_files" directive="try_files" class="input" :id="tryFilesId" placeholder="$uri $uri/ /index.html" /></div>
+      </section>
 
+      <section class="location-settings static-section full" :aria-labelledby="autoindexId + '-label'">
+        <div class="static-section-heading full">
+          <div class="checkbox-row">
+            <input :id="autoindexId" v-model="model.autoindex" type="checkbox" />
+            <label :id="autoindexId + '-label'" :for="autoindexId">开启目录浏览</label>
+            <HelpHint label="查看目录浏览说明" text="目录中没有首页文件时，访客可以查看文件和子目录列表。列表页会自动使用 UTF-8 显示中文名称。" />
+          </div>
+        </div>
+        <div v-if="model.autoindex" class="checkbox-row field custom-listing-toggle">
+          <input :id="autoindexId + '-custom'" type="checkbox" :checked="customListing" @change="toggleListingOptions" />
+          <label :for="autoindexId + '-custom'">自定义目录列表</label>
+        </div>
+        <template v-if="model.autoindex && customListing">
+          <div class="field static-file-field">
+            <label :for="autoindexId + '-format'">目录列表格式</label>
+            <AppSelect :id="autoindexId + '-format'" class="select" :model-value="model.autoindex_format ?? ''"
+              @update:model-value="value => model.autoindex_format = value || undefined">
+              <option value="">沿用上级（默认 HTML）</option>
+              <option v-for="format in listingFormats" :key="format" :value="format">{{ format.toUpperCase() }}</option>
+            </AppSelect>
+          </div>
+          <template v-if="model.autoindex_format === 'html'">
+            <div v-for="field in listingOptions" :key="field.key" class="field static-file-field">
+              <label :for="autoindexId + field.key">{{ field.label }}</label>
+              <AppSelect :id="autoindexId + field.key" class="select" :model-value="model[field.key] == null ? '' : model[field.key] ? 'on' : 'off'"
+                @update:model-value="value => model[field.key] = value === '' ? undefined : value === 'on'">
+                <option value="">{{ field.inherit }}</option>
+                <option value="on">{{ field.on }}</option>
+                <option value="off">{{ field.off }}</option>
+              </AppSelect>
+            </div>
+          </template>
+        </template>
+      </section>
     </template>
-    <div v-if="['static','proxy'].includes(model.backend_type)" class="field"><label :for="timeoutId+'-expires'">缓存头 Expires</label><input :id="timeoutId+'-expires'" v-model.trim="model.expires" class="input" placeholder="7d / max / off" /></div>
     <template v-if="model.backend_type === 'proxy'">
+      <div class="field"><label :for="timeoutId+'-expires'">缓存头 Expires</label><input :id="timeoutId+'-expires'" v-model.trim="model.expires" class="input" placeholder="7d / max / off" /></div>
       <div class="checkbox-row field full"><input :id="timeoutId" type="checkbox" :checked="customTimeout" @change="toggleTimeout" /><label :for="timeoutId">自定义路径超时</label></div>
       <template v-if="customTimeout">
         <div v-for="field in timeoutFields" :key="field.key" class="field timeout-field"><label :for="timeoutId+field.key">{{ field.label }}</label><NginxQuantityInput :id="timeoutId+field.key" unit="seconds" optional class="input" min="1" :max="field.max" placeholder="继承规则" :model-value="model[field.key]" @update:model-value="model[field.key] = $event" @clear="delete model[field.key]" /></div>
@@ -264,6 +319,13 @@ async function directoryAction(action: "select" | "authorize") {
     <details class="path-advanced full">
       <summary>路径高级设置<span>缓存、重写、鉴权与 Header</span></summary>
       <div class="location-settings path-advanced-content">
+    <section v-if="model.backend_type === 'static'" class="location-settings static-section full" :aria-labelledby="timeoutId + '-client-cache'">
+      <h4 :id="timeoutId + '-client-cache'" class="static-section-heading full">客户端缓存</h4>
+      <div class="field static-file-field">
+        <label :for="timeoutId + '-expires'">缓存头 Expires</label>
+        <input :id="timeoutId + '-expires'" v-model.trim="model.expires" class="input" placeholder="7d / max / off" />
+      </div>
+    </section>
     <details v-if="model.backend_type === 'proxy'" class="advanced-box full cache-settings-box">
       <summary>缓冲、缓存与大文件切片</summary>
       <div class="form-grid compact-grid">
@@ -389,16 +451,35 @@ async function directoryAction(action: "select" | "authorize") {
 .rule-modal .rule-form-grid .location-settings > .timeout-field { display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:8px; }
 .timeout-field label { color:var(--text);font-weight:600; }
 .timeout-field input { min-width:0;width:100%; }
+.rule-modal .rule-form-grid .location-settings > .static-file-field {
+  display: grid;
+  grid-template-columns: min(104px, 36%) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.rule-modal .rule-form-grid .location-settings > .static-file-field > label:first-child {
+  justify-content: flex-end;
+  text-align: right;
+  color: var(--text);
+  font-weight: 600;
+}
+.rule-modal .rule-form-grid .static-file-field > :is(.input, .select) { min-width: 0; width: 100%; }
 
 .location-settings { column-gap: 28px; }
+.static-section { min-width: 0; margin-top: 6px; column-gap: 36px; }
+.static-section-heading { display: flex; align-items: center; gap: 12px; margin: 0; color: var(--text); font-size: 14px; font-weight: 650; }
+.static-section-heading::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.static-section .checkbox-row input { flex: none; margin: 0; }
+.static-section .checkbox-row label { color: var(--text); font-weight: 600; cursor: pointer; }
+.custom-listing-toggle { padding-inline-start: 25px; }
 .rule-modal .rule-form-grid .location-settings > .checkbox-row.field { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; }
 .backend-choice-content { min-width: 0; }
 .backend-choices { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 10px; }
 .backend-segments { display: inline-flex; max-width: 100%; border: 1px solid var(--line-strong); border-radius: 8px; overflow: hidden; }
-.backend-segments > button { appearance: none; min-height: 36px; padding: 7px 16px; border: 0; border-right: 1px solid var(--line-strong); background: transparent; color: var(--text-muted); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
+.backend-segments > button { appearance: none; min-height: 36px; padding: 7px 16px; border: 0; border-right: 1px solid var(--line-strong); background: transparent; color: var(--text-muted); font: inherit; font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .backend-segments > button:last-child { border-right: 0; }
 .backend-segments > button:hover { color: var(--accent); background: var(--accent-soft); }
-.backend-segments > button[aria-pressed="true"] { background: var(--accent); color: #fff; font-weight: 600; }
+.backend-segments > button[aria-pressed="true"] { background: var(--accent); color: #fff; font-weight: 700; }
 .backend-segments > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 .rule-modal .rule-form-grid .backend-more { width: auto; min-width: 130px; height: 30px; min-height: 30px; }
 .backend-more.is-selected { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
@@ -411,7 +492,7 @@ async function directoryAction(action: "select" | "authorize") {
 .checkbox-label-with-help { display: inline-flex; align-items: center; gap: 8px; }
 .alias-help-content p { margin: 8px 0; }
 .alias-help-content p:last-child { margin-bottom: 0; }
-.rule-modal .rule-form-grid .static-option-input { width: 100%; }
+.alias-result { display: flex; flex-wrap: wrap; }
 .path-advanced { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 10px; }
 .path-advanced > summary { cursor: pointer; color: var(--text); font-size: 13px; }
 .path-advanced > summary span { margin-left: 12px; color: var(--text-muted); font-size: 12px; }
@@ -419,11 +500,15 @@ async function directoryAction(action: "select" | "authorize") {
 .directory-authorization-link { border: 0; background: transparent; color: var(--accent, #168354); font: inherit; padding: 2px 4px; margin-left: 4px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 .directory-authorization-link:disabled { opacity: .55; cursor: wait; }
 .directory-authorization-link:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: 3px; }
-.static-directory-control { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.rule-modal .rule-form-grid .static-directory-control .input { width: 50%; min-width: 0; }
-.static-directory-control .button { flex: none; white-space: nowrap; min-height: var(--control-height); }
+.rule-modal .rule-form-grid .location-settings > .static-directory-field { grid-template-columns: min(104px, 36%) minmax(0, 1fr); align-items: start; row-gap: 4px; }
+.static-directory-picker { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.rule-modal .rule-form-grid .static-directory-picker .input { flex: 1; min-width: 0; }
+.static-directory-picker .button { flex: none; white-space: nowrap; min-height: var(--control-height); }
+.static-alias-option { grid-area: 1 / 3; margin-left: 16px; }
 @media (max-width: 760px) {
-  .rule-modal .rule-form-grid .static-directory-control .input { flex: 1; width: 0; }
+  .static-alias-option { grid-area: auto / 1 / auto / -1; margin-left: 0; }
+  .static-directory-picker { flex-wrap: wrap; }
+  .rule-modal .rule-form-grid .static-directory-picker .input { flex-basis: 12ch; }
 }
 .auth-mode-note { margin: 0; color: var(--warning); }
 .header-editor-group { display: grid; gap: 7px; padding: 10px; border: 1px solid var(--line); border-radius: 9px; background: color-mix(in srgb, var(--surface-soft) 72%, var(--surface)); }

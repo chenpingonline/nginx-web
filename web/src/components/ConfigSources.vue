@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { PhCaretDown, PhCaretRight, PhFileCode } from "@phosphor-icons/vue";
-import type { SourceEntry } from "../nginxConfig";
+import { sourceBlockLabel, type SourceEntry } from "../nginxConfig";
 
 import RuleStatusSwitch from "./RuleStatusSwitch.vue";
 import HttpRuleTableHead from "./HttpRuleTableHead.vue";
@@ -44,8 +44,8 @@ function toggle(entry: SourceEntry) {
         <tbody>
           <template v-for="item in entries" :key="keyOf(item)">
             <tr>
-              <td><RuleStatusSwitch v-if="ruleEditor && !item.error" :enabled="!item.disabled" :pending-enabled="pending && keyOf(pending) === keyOf(item) ? !!item.disabled : undefined" :disabled="!!busy" :label="(item.disabled ? '启用规则 ' : '停用规则 ') + item.title" @change="$emit('toggle', item, $event)" /><span v-else class="badge" :class="item.error ? 'warning' : 'success'">{{ item.error ? '解析异常' : '已配置' }}</span></td>
-              <td class="rule-name"><span class="rule-cell-text" :title="item.title">{{ item.title }}</span></td>
+              <td><RuleStatusSwitch v-if="ruleEditor && !item.error" :enabled="!item.disabled" :pending-enabled="pending && keyOf(pending) === keyOf(item) ? !!item.disabled : undefined" :disabled="!!busy" :label="(item.disabled ? '启用规则 ' : '停用规则 ') + sourceBlockLabel(item)" @change="$emit('toggle', item, $event)" /><span v-else class="badge" :class="item.error ? 'warning' : 'success'">{{ item.error ? '解析异常' : '已配置' }}</span></td>
+              <td class="rule-name"><span class="rule-cell-text" :title="sourceBlockLabel(item)">{{ item.file.name }}</span></td>
               <td>
                 <ProxyAddress v-for="value in item.entrances" :key="value" :value="value" entry :openable="canOpenEntrance(value)" @copy="(address, label) => $emit('copy', address, label)" />
                 <span v-if="!item.entrances.length">—</span>

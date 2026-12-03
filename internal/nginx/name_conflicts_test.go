@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/chenpingonline/nginx-web/internal/domain"
 )
 
 func TestNameConflictSourcesFollowIncludesAndListenAddresses(t *testing.T) {
@@ -17,7 +19,7 @@ func TestNameConflictSourcesFollowIncludesAndListenAddresses(t *testing.T) {
 	for path, content := range map[string]string{
 		master: "events {} http { include conf.d/*.conf; }",
 		filepath.Join(confD, "010-19653-abcdef123456.conf"): "server { listen 19653; server_name EXAMPLE.test; }",
-		filepath.Join(confD, "custom-b.conf"):               "server { listen 19653; server_name example.test unique.test; }\nserver { listen 19653; server_name example.test; }",
+		filepath.Join(confD, "site-abcdef123456.conf"):      "server { listen 19653; server_name example.test unique.test; }\nserver { listen 19653; server_name example.test; }",
 		filepath.Join(confD, "custom-a.conf"):               "server { listen [::]:19653; server_name example.test; }\ninclude extra.inc;",
 		filepath.Join(dir, "extra.inc"):                     "server { listen 19653; server_name example.test; }",
 	} {
@@ -26,21 +28,21 @@ func TestNameConflictSourcesFollowIncludesAndListenAddresses(t *testing.T) {
 		}
 	}
 	m := New(Paths{NginxMaster: master, NginxConfD: confD})
-	rules := []ProxyRule{{ID: "abcdef123456", Name: "验收规则"}}
+	state := State{Rules: []ProxyRule{{ID: "abcdef123456", Name: "验收规则"}}, CustomConfigs: []domain.CustomConfig{{Name: "site-abcdef123456.conf"}, {Name: "custom-a.conf"}}}
 	line := "nginx: [warn] conflicting server name \"example.test\" on 0.0.0.0:19653, ignored\n"
-	warnings := m.nameWarnings(strings.Repeat(line, 3), rules)
+	warnings := m.nameWarnings(strings.Repeat(line, 3), state)
 	if len(warnings) != 3 {
 		t.Fatalf("unexpected warnings: %v", warnings)
 	}
-	for i, loc := range []string{"extra.inc」第 1 行", "custom-b.conf」第 1 行", "custom-b.conf」第 2 行"} {
+	for i, loc := range []string{"extra.inc」第 1 行", "site-abcdef123456.conf」第 1 行", "site-abcdef123456.conf」第 2 行"} {
 		if !strings.Contains(warnings[i], "使用规则「验收规则」") || !strings.Contains(warnings[i], loc+"的这项域名匹配被忽略") {
 			t.Errorf("wrong source: %s", warnings[i])
 		}
 	}
-	if ws := m.nameWarnings("syntax is ok", rules); len(ws) != 0 {
+	if ws := m.nameWarnings("syntax is ok", state); len(ws) != 0 {
 		t.Fatal(ws)
 	}
-	if ws := m.nameWarnings(line, rules); len(ws) != 1 || !strings.Contains(ws[0], "无法确认") {
+	if ws := m.nameWarnings(line, state); len(ws) != 1 || !strings.Contains(ws[0], "无法确认") {
 		t.Fatal(ws)
 	}
 }
@@ -53,7 +55,7 @@ func TestNameConflictBetweenCustomServers(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := New(Paths{NginxMaster: path, NginxConfD: dir})
-	ws := m.nameWarnings("nginx: [warn] conflicting server name \"abc.test\" on [::]:9090, ignored", nil)
+	ws := m.nameWarnings("nginx: [warn] conflicting server name \"abc.test\" on [::]:9090, ignored", State{})
 	if len(ws) != 1 || !strings.Contains(ws[0], "使用「custom-multiple.conf」第 2 行。「custom-multiple.conf」第 3 行的这项域名匹配被忽略") {
 		t.Fatal(ws)
 	}
@@ -70,7 +72,7 @@ func TestNameConflictIdentifiesSelectedServerOnSharedLine(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	ws := diagnoseNames("nginx: [warn] conflicting server name \"dup.test\" on 0.0.0.0:19990, ignored", master, dir, nil)
+	ws := diagnoseNames("nginx: [warn] conflicting server name \"dup.test\" on 0.0.0.0:19990, ignored", master, dir, State{})
 	if len(ws) != 1 {
 		t.Fatal(ws)
 	}

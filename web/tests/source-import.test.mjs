@@ -74,8 +74,8 @@ test("rejects mixed scopes and misplaced directives even after managed conversio
 
 test("new source files preserve comments and select an available name per scope", () => {
   const text = "# 前置\r\ninclude '目录/*.conf'; # 后置\r\n";
-  const files = ["custom-import.conf", "custom-IMPORT-2.conf", "custom-import.stream"].map(name => ({name, content: "include a;"}));
-  for (const [scope, name] of [["http", "custom-import-3.conf"], ["stream", "custom-import-2.stream"]]) {
+  const files = ["import.conf", "IMPORT-2.conf", "import.stream"].map(name => ({name, content: "include a;"}));
+  for (const [scope, name] of [["http", "import-3.conf"], ["stream", "import-2.stream"]]) {
     const {entry, baseFile} = sourceImportPlan(text, parseConfig(text), scope, files, "");
     assert.deepEqual(entry.file, {name, content: text});
     assert.equal(entry.start, undefined);
@@ -84,14 +84,14 @@ test("new source files preserve comments and select an available name per scope"
 });
 
 test("appends only to the selected unannotated server using the original file for optimistic locking", () => {
-  const file = {name: "custom-sites.conf", content: [
+  const file = {name: "sites.conf", content: [
     "# 中文", "# nginx-web-form-v1 YWJj", "server { listen 9000; }",
     "server { listen 9001; server_name one; }",
     "server { server_name two; # 保留", "  }", "# nginx-web-form-v1 ZGVm", " server {server_name hidden;}", "# 后记",
   ].join("\r\n")};
   const files = [file, ...[
     ["custom-tcp.stream", "server {listen 9001;}"],
-    ["generated.conf", "server {}"],
+    ["../outside.conf", "server {}"],
     ["custom-invalid.conf", "server {} bad"],
   ].map(([name, content]) => ({name, content}))];
   const sites = sourceTargets(files);
@@ -107,7 +107,7 @@ test("appends only to the selected unannotated server using the original file fo
   assert.equal(fields.find(f => f.directive === "if").value, "($arg_test)");
   const inline = sourceImportPlan(text, parseConfig(text), "http", files, sites[0]);
   assert.ok(inline.entry.file.content.includes("server_name one; \r\n" + text + "\r\n}"));
-  for (const key of ["", "custom-sites.conf:1", "generated.conf:0", "custom-tcp.stream:0"]) {
+  for (const key of ["", "sites.conf:1", "generated.conf:0", "custom-tcp.stream:0"]) {
     assert.throws(() => sourceImportPlan(text, parseConfig(text), "http", files, key), /粘贴完整 server/);
   }
 });

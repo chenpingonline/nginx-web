@@ -257,7 +257,7 @@ async function run(save: boolean) {
   <SourceParameterDialog v-if="sourceForm" :entry="sourceForm.entry" :create="!sourceForm.baseFile" :base-file="sourceForm.baseFile"
     @close="sourceForm = undefined" @saved="(_apply, result) => emit('saved', result)" />
   <SourceParameterDialog v-if="editingParameters" local
-    :entry="{file: {name: fragment.scope === 'stream' ? 'custom-import.stream' : 'custom-import.conf', content: source}, title: '导入配置'}"
+    :entry="{file: {name: fragment.scope === 'stream' ? 'import.stream' : 'import.conf', content: source}, title: '导入配置'}"
     @close="editingParameters = false" @edited="acceptParameters" />
 </template>
 <style scoped>

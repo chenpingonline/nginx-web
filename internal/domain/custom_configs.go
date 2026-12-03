@@ -7,13 +7,22 @@ import (
 	"strings"
 )
 
-var customConfigNamePattern = regexp.MustCompile(`^custom-[A-Za-z0-9][A-Za-z0-9._-]{0,71}\.(conf|stream)$`)
+var customConfigNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,78}\.(conf|stream)$`)
 
 func ValidateCustomConfigName(name string) error {
 	if !customConfigNamePattern.MatchString(name) {
-		return fmt.Errorf("自定义配置文件名 %q 不合法，必须以 custom- 开头并以 .conf 或 .stream 结尾", name)
+		return fmt.Errorf("自定义配置文件名 %q 不合法，请用字母或数字开头，主体限 1 到 79 个英文字母、数字、点、下划线或连字符，并以 .conf 或 .stream 结尾", name)
 	}
 	return nil
+}
+
+func (s *State) HasCustomConfig(name string) bool {
+	for _, file := range s.CustomConfigs {
+		if file.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func ValidateCustomConfigs(configs []CustomConfig) error {

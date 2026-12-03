@@ -146,16 +146,22 @@ func TestRenderIncludesCustomHTTPAndStreamConfigs(t *testing.T) {
 	root := t.TempDir()
 	paths := Paths{NginxConfD: filepath.Join(root, "conf.d"), NginxPID: filepath.Join(root, "nginx.pid"), NginxErrorLog: filepath.Join(root, "error.log"), MimeTypes: filepath.Join(root, "mime.types"), NginxTempDir: filepath.Join(root, "tmp"), NginxCacheDir: filepath.Join(root, "cache")}
 	state := domain.DefaultState()
-	state.CustomConfigs = []domain.CustomConfig{{Name: "custom-http.conf", Content: "server { listen 18080; }\n"}, {Name: "custom-stream.stream", Content: "server { listen 19090; proxy_pass 127.0.0.1:90; }\n"}}
+	state.CustomConfigs = []domain.CustomConfig{{Name: "public-site.conf", Content: "server { listen 18080; }\n"}, {Name: "dns.stream", Content: "server { listen 19090; proxy_pass 127.0.0.1:90; }\n"}}
 	master, files, err := New(paths).render(state, paths.NginxConfD)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if files["custom-http.conf"] != state.CustomConfigs[0].Content || files["custom-stream.stream"] != state.CustomConfigs[1].Content {
+	if files["public-site.conf"] != state.CustomConfigs[0].Content || files["dns.stream"] != state.CustomConfigs[1].Content {
 		t.Fatal("custom config missing", files)
 	}
 	if !strings.Contains(master, "stream {") || !strings.Contains(master, "*.stream") {
 		t.Fatal("custom stream include missing", master)
+	}
+	for _, name := range []string{"000-monitoring.conf", "000-MONITORING.conf"} {
+		state.CustomConfigs[0].Name = name
+		if _, _, err := New(paths).render(state, paths.NginxConfD); err == nil || !strings.Contains(err.Error(), "与系统生成文件重名") {
+			t.Fatalf("system file collision for %s: %v", name, err)
+		}
 	}
 }
 
@@ -461,6 +467,29 @@ func TestStaticAutoindexCharset(t *testing.T) {
 			if strings.Contains(output.String(), directive) != enabled {
 				t.Fatalf("autoindex=%t: unexpected %s in configuration:\n%s", enabled, directive, output.String())
 			}
+		}
+	}
+}
+
+func TestStaticAutoindexOptions(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		format          string
+		size, localtime *bool
+		want            string
+	}{
+		{"", nil, nil, ""},
+		{"json", &off, &on, "autoindex_format json;\n        autoindex_exact_size off;\n        autoindex_localtime on;\n        "},
+		{"html", &on, &off, "autoindex_format html;\n        autoindex_exact_size on;\n        autoindex_localtime off;\n        "},
+	} {
+		loc := domain.LocationSettings{BackendType: "static", StaticPath: "/site", AutoIndex: true,
+			AutoIndexFormat: tc.format, AutoIndexExactSize: tc.size, AutoIndexLocaltime: tc.localtime}
+		var output strings.Builder
+		if err := New(Paths{}).renderHTTPLocation(&output, domain.ProxyRule{}, "/", "prefix", loc, "", nil, 0, nil); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(output.String(), "autoindex on;\n        "+tc.want+"charset utf-8;") {
+			t.Errorf("unexpected directory options:\n%s", output.String())
 		}
 	}
 }

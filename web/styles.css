@@ -292,7 +292,12 @@ html[data-theme="light"] .app-update-github { color: #fff; }
 .location-card { border: 1px solid var(--line); border-radius: 10px; padding: 9px; background: var(--surface-soft); }
 .location-card-title { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
 .location-card-title span, .empty-inline { color: var(--text-muted); font-size: 12px; }
-.location-head { display: grid; grid-template-columns: minmax(120px,.8fr) 90px minmax(150px,1.3fr) auto auto; gap: 7px; align-items: center; margin-bottom: 8px; }
+.location-head { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: 8px 36px; margin-bottom: 14px; }
+.location-head-field { display: grid; grid-template-columns: 4em minmax(0, 1fr); align-items: center; gap: 8px; min-width: 0; font-size: 14px; }
+.location-head-field > label { color: var(--text); font-size: 14px; font-weight: 600; text-align: right; }
+.location-head-actions { justify-self: end; display: flex; align-items: center; gap: 12px; }
+.location-head-actions input { margin: 0; }
+.location-head-actions label, .location-head-actions input { cursor: pointer; }
 .location-settings { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px 72px; }
 .location-settings > .full { grid-column: 1 / -1; }
 .advanced-box { border: 1px solid var(--line); border-radius: 8px; background: var(--surface-solid); }
@@ -430,9 +435,10 @@ html[data-theme="light"] .app-update-github { color: #fff; }
 .modal-body { padding: 13px 14px; overflow-y: auto; }
 .rule-modal .modal-body { padding: 0 32px 14px; }
 .modal-footer { flex-shrink: 0; flex-wrap: wrap; display: flex; justify-content: flex-end; align-items: center; gap: 7px; padding: 6px 16px; border-top: 1px solid var(--line); background: var(--surface-soft); }
-.modal-backdrop:has(.confirm-modal) { z-index: 110; }
-.confirm-modal { width: min(430px, 100%); }
+.confirm-modal { width: min(430px, calc(100% - 40px)); margin: auto; padding: 0; color: var(--text); }
+.confirm-modal::backdrop { background: rgba(18,25,31,.58); }
 .confirm-modal .modal-header { border-bottom: 0; padding: 8px 16px 6px; }
+.confirm-modal .modal-header p { overflow-wrap: anywhere; }
 .confirm-modal .map-confirm-source { min-height: 0; max-height: 45vh; margin: 8px 16px; border-radius: 6px; }
 .confirm-modal .modal-footer { background: transparent; }
 
@@ -616,7 +622,7 @@ html[data-theme="dark"] .sticky-actions { background: var(--surface-solid); }
 html[data-theme="dark"] .notice.warning { border-color: rgba(229,163,59,.22); color: #ddb56f; }
 html[data-theme="dark"] .notice.success { border-color: rgba(55,186,144,.2); }
 html[data-theme="dark"] .notice.danger { border-color: rgba(236,119,119,.2); }
-html[data-theme="dark"] .modal-backdrop { background: rgba(0,0,0,.64); }
+html[data-theme="dark"] .modal-backdrop, html[data-theme="dark"] .confirm-modal::backdrop { background: rgba(0,0,0,.64); }
 html[data-theme="dark"] .rule-modal { background: #1c1c1d; border-color: rgba(255,255,255,.13); box-shadow: 0 28px 90px rgba(0,0,0,.58), inset 0 1px rgba(255,255,255,.035); }
 html[data-theme="dark"] .rule-modal .input,
 html[data-theme="dark"] .rule-modal .select,

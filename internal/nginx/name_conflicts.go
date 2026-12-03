@@ -21,9 +21,9 @@ type nameConflict struct{ name, address string }
 // Only diagnose conflicts Nginx actually reported. Expand the installed master
 // in include order; sorting the rule list or using the copied rule ID in a
 // custom file can identify the wrong server.
-func (m *Manager) nameWarnings(output string, rules []ProxyRule) []string {
+func (m *Manager) nameWarnings(output string, state State) []string {
 	var warnings []string
-	for _, conflict := range diagnoseNames(output, m.paths.NginxMaster, m.paths.NginxConfD, rules) {
+	for _, conflict := range diagnoseNames(output, m.paths.NginxMaster, m.paths.NginxConfD, state) {
 		warnings = append(warnings, conflict.message)
 	}
 	return warnings
@@ -41,7 +41,7 @@ type conflictDetail struct {
 	winner, ignored serverSource
 }
 
-func diagnoseNames(output, master, confD string, rules []ProxyRule) []conflictDetail {
+func diagnoseNames(output, master, confD string, state State) []conflictDetail {
 	matches := conflictWarning.FindAllStringSubmatch(output, -1)
 	if len(matches) == 0 {
 		return nil
@@ -68,7 +68,7 @@ func diagnoseNames(output, master, confD string, rules []ProxyRule) []conflictDe
 			occurrences := map[serverSource]int{}
 			for _, server := range ctx.Block {
 				if server.Directive == "server" {
-					source := identifyServer(server, confD, rules)
+					source := identifyServer(server, confD, state)
 					occurrences[source]++
 					source.occurrence = occurrences[source]
 					if source.occurrence > 1 {
@@ -162,12 +162,12 @@ func registerName(owners map[nameBinding]serverSource, listener serverListener, 
 	return serverSource{}
 }
 
-func identifyServer(server *crossplane.Directive, confD string, rules []ProxyRule) serverSource {
+func identifyServer(server *crossplane.Directive, confD string, state State) serverSource {
 	file := server.File
 	if filepath.Dir(file) == confD {
 		file = filepath.Base(file)
-		if !strings.HasPrefix(file, "custom-") {
-			for _, rule := range rules {
+		if !state.HasCustomConfig(file) {
+			for _, rule := range state.Rules {
 				if strings.HasSuffix(file, "-"+rule.ID+".conf") {
 					return serverSource{ruleID: rule.ID, file: file, line: server.Line, label: fmt.Sprintf("规则「%s」（%s 第 %d 行）", rule.Name, file, server.Line)}
 				}

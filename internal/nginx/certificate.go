@@ -67,14 +67,14 @@ func (m *Manager) DeployCertificate(id string, chain, key []byte, commit func() 
 			return errors.Join(cause, errors.New("恢复旧证书失败"), e)
 		}
 		if running {
-			if _, e := m.reloadUnlocked(); e != nil {
+			if _, e := m.reloadUnlocked(State{}); e != nil {
 				return errors.Join(cause, errors.New("恢复证书后的重载失败"), e)
 			}
 		}
 		return cause
 	}
 	if running {
-		if _, err = m.reloadUnlocked(); err != nil {
+		if _, err = m.reloadUnlocked(State{}); err != nil {
 			return rollback(err)
 		}
 	}

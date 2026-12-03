@@ -66,7 +66,7 @@ import ProxyAddress from "./components/ProxyAddress.vue";
 import HttpRuleTableHead from "./components/HttpRuleTableHead.vue";
 import ConfigSources from "./components/ConfigSources.vue";
 import ConfigTextEditor from "./components/ConfigTextEditor.vue";
-import { parseConfig, UnsupportedFormError, replaceSourceRange, formSourceBlock, updateSourceBlock, sourceBlock, sourceRuleCandidate, ruleDirectives, sourceEntries,matchSource,type SourceEntry } from "./nginxConfig";
+import { customConfigNamePattern, parseConfig, UnsupportedFormError, replaceSourceRange, sourceBlockLabel, formSourceBlock, updateSourceBlock, withSourceLocationNotes, sourceBlock, sourceRuleCandidate, ruleDirectives, sourceEntries,matchSource,type SourceEntry } from "./nginxConfig";
 import StreamRulesPage from "./components/StreamRulesPage.vue";
 import type {
   ApplyResult,
@@ -293,6 +293,7 @@ const modal = ref<"rule" | "certificate" | null>(null),
   toasts = ref<Toast[]>([]),
   logView = ref<HTMLElement | null>(null),
   toastID = ref(0);
+const confirmDialog = ref<HTMLDialogElement>();
 const confirmBox = reactive({
   open: false,
   title: "",
@@ -425,7 +426,7 @@ async function keepSource(source: string, stream: boolean, line?: number) {
   importing.value = false;
   openCustomConfig();
   keepCustomFile.value = true;
-  if (stream) customConfigForm.name = "custom-config.stream";
+  if (stream) customConfigForm.name = "config.stream";
   customConfigForm.content = source;
   if (line !== undefined) {
     await nextTick();
@@ -552,7 +553,7 @@ const configKeys = computed(() => [
   "master",
   ...new Set([...Object.keys(config.value?.files ?? {}), ...(state.value?.custom_configs ?? []).map(item => item.name)]),
 ]);
-const customConfigNames = computed(() => new Set((state.value?.custom_configs ?? []).map(item => item.name)));
+const customConfigNames = computed(() => new Set([...(config.value?.custom_files ?? []), ...(state.value?.custom_configs ?? []).map(item => item.name)]));
 const selectedCustomConfig = computed(() => state.value?.custom_configs?.find(item => item.name === configTab.value));
 const configFileGroups = computed(() => {
   const categories = [
@@ -562,8 +563,12 @@ const configFileGroups = computed(() => {
     { id: 'custom', name: '自定义配置', files: [] as { key: string; label: string }[] },
   ];
   for (const key of configKeys.value.filter(key => key !== 'master')) {
+    if (customConfigNames.value.has(key)) {
+      categories.find(category => category.id === 'custom')!.files.push({ key, label: key });
+      continue;
+    }
     const match = key.match(/^\d+-(\d+)-([a-f0-9]+)\.(conf|stream)$/i);
-    const kind = customConfigNames.value.has(key) || key.startsWith('custom-') ? 'custom' : match ? match[3] === 'stream' ? 'stream' : 'http' : 'system';
+    const kind = match ? match[3] === 'stream' ? 'stream' : 'http' : 'system';
     let label = key;
     if (match) {
       const candidates = kind === 'stream' ? state.value?.stream_rules : state.value?.rules;
@@ -593,11 +598,11 @@ const customConfigOriginal = ref<CustomConfig>();
 const keepCustomFile = ref(false);
 const conversionNotice = ref<{name: string; content: string; reason: string}>();
 const exampleCustomConfig = "server {\n    listen 8080;\n    server_name example.com;\n    location / { return 200; }\n}\n";
-const customConfigForm = reactive<CustomConfig>({ name: "custom-config.conf", content: exampleCustomConfig });
+const customConfigForm = reactive<CustomConfig>({ name: "config.conf", content: exampleCustomConfig });
 async function openCustomConfig(config?: CustomConfig, line?: number) {
   keepCustomFile.value = false;
   customConfigOriginal.value = config;
-  customConfigForm.name = config?.name ?? "custom-config.conf";
+  customConfigForm.name = config?.name ?? "config.conf";
   customConfigForm.content = config?.content ?? exampleCustomConfig;
   customConfigOpen.value = true;
   if (line !== undefined) {
@@ -811,19 +816,19 @@ async function inspectSource(entry: SourceEntry) {
     return {source:block.source,rule:form.value,annotated:true};
   }
   const pools = sourceRulePools(entry, state.value!);
-  const { source, raw, rule, generated } = sourceRuleCandidate(entry, state.value!.rules, pools.ids);
-  const comments = readCommentedBlocks(raw)[0].comments.map(({offset, ...comment}) => comment);
+  const { source, raw, rule, generated, staticImportError } = sourceRuleCandidate(entry, state.value!.rules, pools.ids);
+  const comments = readCommentedBlocks(withSourceLocationNotes(raw, []))[0].comments.map(({offset, ...comment}) => comment);
   const parsed = await request<{rule: ProxyRule; content: string}>("/config-import/inspect", {
     method: "POST", body: jsonBody({source, pools: pools.temporary, rules: [{...rule, enabled: !entry.disabled, comments}]}),
   });
   if (generated && ruleDirectives(parsed.content) !== ruleDirectives(raw)) {
-    throw new UnsupportedFormError(entry.line, "此配置含规则表单无法完整还原的指令");
+    throw staticImportError ?? new UnsupportedFormError(entry.line, "此配置含规则表单无法完整还原的指令");
   }
   return { source, rule: parsed.rule, pools: pools.temporary, baseline: parsed.content, annotated:false };
 }
 const pendingSource = ref<SourceEntry>();
 function previewSource(entry: SourceEntry) {
-  rulePreview.value = { name: entry.title, content: formSourceBlock(entry).raw, draft: !!state.value?.dirty };
+  rulePreview.value = { name: sourceBlockLabel(entry), content: formSourceBlock(entry).raw, draft: !!state.value?.dirty };
 }
 async function toggleSource(entry: SourceEntry, enabled: boolean) {
   if (busy.value || pendingSource.value) return;
@@ -840,12 +845,12 @@ async function toggleSource(entry: SourceEntry, enabled: boolean) {
   } finally { pendingSource.value = undefined; }
 }
 async function removeSource(entry: SourceEntry) {
-  if (busy.value || !await ask("删除代理规则", "确定删除此配置块（" + entry.title + "）吗？此操作会立即应用当前全部草稿。")) return;
+  if (busy.value || !await ask("删除代理规则", "确定删除此配置块（" + sourceBlockLabel(entry) + "）吗？此操作会立即应用当前全部草稿。")) return;
   let saved = false;
   await mutate(async () => {
     await request("/config-import/source-block", { method: "DELETE", body: jsonBody(formSourceBlock(entry).source) });
     saved = true;
-    await applyDraft("删除规则：" + entry.title, "规则已删除并应用");
+    await applyDraft("删除规则：" + sourceBlockLabel(entry), "规则已删除并应用");
   });
   if (saved) await loadCore(true);
 }
@@ -943,7 +948,7 @@ async function saveRule(value: ProxyRuleInput, applyAfter: boolean) {
       } else {
         const [rendered] = await request<string[]>("/config-import/preview", {method:"POST",body:jsonBody({source,pools:sourcePreviewPools.value,rules:[{...value,id}]})});
         nextBaseline = rendered;
-        replacement = updateSourceBlock(source,rendered,sourceFormBaseline.value);
+        replacement = updateSourceBlock(source,rendered,sourceFormBaseline.value,value.locations);
       }
       const {content,end} = replacement;
       const file = await request<CustomConfig>("/custom-configs/" + encodeURIComponent(source.name), {
@@ -988,13 +993,16 @@ async function createACME(value: ACMEInput) {
   if (saved !== undefined) { modal.value = null; toast('ACME 任务已创建，将在后台申请证书', 'success'); }
 }
 function ask(title: string, message: string, detail = "") {
+  if (confirmBox.open) return Promise.resolve(false);
   confirmBox.detail = detail;
   confirmBox.title = title;
   confirmBox.message = message;
   confirmBox.open = true;
+  void nextTick(() => confirmDialog.value?.showModal());
   return new Promise<boolean>((resolve) => (confirmBox.resolve = resolve));
 }
 function answerConfirm(value: boolean) {
+  confirmDialog.value?.close();
   confirmBox.open = false;
   confirmBox.resolve?.(value);
   confirmBox.resolve = null;
@@ -1805,8 +1813,9 @@ onBeforeUnmount(() => {
                   <option v-for="file in category.files" :key="file.key" :value="file.key">{{ file.label }}</option>
                 </AppSelect>
               </nav>
-              <p v-if="conversionNotice && selectedCustomConfig?.name === conversionNotice.name && selectedCustomConfig.content === conversionNotice.content" class="notice warning" role="status">
-                无法转换为表单（{{ conversionNotice.reason }}）。已按原文保存，可继续校验和应用。
+              <p v-if="conversionNotice && selectedCustomConfig?.name === conversionNotice.name && selectedCustomConfig.content === conversionNotice.content" class="notice" role="status">
+                配置已按原文保存，未转为表单不影响配置生效。校验通过后即可应用。<br />
+                {{ conversionNotice.reason }}
               </p>
               <div class="config-current-file">
                 <span>{{ configTab === 'master' ? 'nginx.conf' : configTab }}</span>
@@ -1861,8 +1870,8 @@ onBeforeUnmount(() => {
       <form class="modal-body custom-config-form" @submit.prevent="saveCustomConfig">
         <div class="field custom-config-name-field">
           <label for="custom-config-name">文件名</label>
-          <input id="custom-config-name" :disabled="busy" v-model.trim="customConfigForm.name" class="input" required maxlength="80" pattern="custom-[A-Za-z0-9][A-Za-z0-9._\-]{0,71}\.(conf|stream)" placeholder="custom-1panel.conf" />
-          <span class="field-help">必须以 custom- 开头，并以 .conf 或 .stream 结尾。</span>
+          <input id="custom-config-name" :disabled="busy" v-model.trim="customConfigForm.name" class="input" required :pattern="customConfigNamePattern()" placeholder="1panel.conf" />
+          <span class="field-help">HTTP 配置用 .conf，TCP/UDP 配置用 .stream。</span>
         </div>
         <label for="custom-config-content">配置内容</label>
         <ConfigTextEditor ref="configEditor" v-model="customConfigForm.content" :readonly="busy" />
@@ -1915,7 +1924,8 @@ onBeforeUnmount(() => {
         <RuleForm
           v-if="modal === 'rule'"
           ref="ruleForm"
-          :source-file="sourceReplacement?.name"
+          :confirm-action="ask"
+          :source-entry="ruleSourceEntry"
           :rule="editingRule"
           :groups="ruleGroups"
           :initial-group="newRuleGroup"
@@ -1985,28 +1995,29 @@ onBeforeUnmount(() => {
       </section>
     </div>
   </Teleport>
-  <div v-if="confirmBox.open" class="modal-backdrop" aria-hidden="false">
-    <section
-      class="modal confirm-modal"
-      role="alertdialog"
-      aria-modal="true"
-      aria-labelledby="confirm-title"
-    >
-      <header class="modal-header">
-        <div>
-          <h2 id="confirm-title">{{ confirmBox.title }}</h2>
-          <p>{{ confirmBox.message }}</p>
-        </div>
-      </header>
-      <pre v-if="confirmBox.detail" class="code-view map-confirm-source">{{ confirmBox.detail }}</pre>
-      <footer class="modal-footer">
-        <button class="button ghost" @click="answerConfirm(false)">取消</button
-        ><button class="button danger" @click="answerConfirm(true)">
-          确认
-        </button>
-      </footer>
-    </section>
-  </div>
+  <dialog
+    v-if="confirmBox.open" ref="confirmDialog"
+    class="modal confirm-modal"
+    role="alertdialog"
+    aria-labelledby="confirm-title"
+    aria-describedby="confirm-message"
+    @keydown.esc.stop
+    @cancel.prevent="answerConfirm(false)"
+  >
+    <header class="modal-header">
+      <div>
+        <h2 id="confirm-title">{{ confirmBox.title }}</h2>
+        <p id="confirm-message">{{ confirmBox.message }}</p>
+      </div>
+    </header>
+    <pre v-if="confirmBox.detail" class="code-view map-confirm-source">{{ confirmBox.detail }}</pre>
+    <footer class="modal-footer">
+      <button type="button" class="button ghost" autofocus @click="answerConfirm(false)">取消</button
+      ><button type="button" class="button danger" @click="answerConfirm(true)">
+        确认
+      </button>
+    </footer>
+  </dialog>
   <div class="toast-region" aria-live="assertive">
     <section v-if="mapNotice" class="toast conflict-notice" aria-label="Map 导入结果">
       <header><strong>Map 导入结果</strong><button type="button" aria-label="关闭导入结果" @click="mapNotice = undefined">×</button></header>

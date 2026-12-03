@@ -162,9 +162,13 @@ func (s *AppService) Dashboard(minutes int, selected string) Dashboard {
 		}
 		master, _ := os.ReadFile(s.paths.NginxMaster)
 		d.StreamMetrics.Ready = strings.Contains(string(master), "# fnproxy_stream_metrics_v1")
+		sourceState := &applied
+		if !known {
+			sourceState = &state
+		}
 		files, _ := filepath.Glob(filepath.Join(s.paths.NginxConfD, "*.stream"))
 		for _, path := range files {
-			if strings.HasPrefix(filepath.Base(path), "custom-") {
+			if sourceState.HasCustomConfig(filepath.Base(path)) {
 				continue
 			}
 			content, _ := os.ReadFile(path)
@@ -289,7 +293,7 @@ func (d *Dashboard) addCustomRules(draft, applied []customSite, files, oldFiles 
 		unchanged[file.Name] = oldContent[file.Name] == file.Content
 	}
 	appendRow := func(site customSite, status string) {
-		row := DashboardRule{ID: site.ID, Name: site.Name, Protocol: site.protocol, SourceFile: site.file, Enabled: true, ConfigState: status, Target: strings.Join(site.Targets, ", ")}
+		row := DashboardRule{ID: site.ID, Name: site.file, Protocol: site.protocol, SourceFile: site.file, Enabled: true, ConfigState: status, Target: strings.Join(site.Targets, ", ")}
 		var listen []string
 		for _, addr := range site.addresses {
 			if site.port != "" {

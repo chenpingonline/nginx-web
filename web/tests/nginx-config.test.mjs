@@ -6,9 +6,31 @@ import {
   locateEditedSite,
   parseConfig,
   sourceEntries,
+  sourceRuleCandidate,
   sourceBlock,
   updateSourceBlock,
+  withSourceLocationNotes,
 } from "../src/nginxConfig.ts";
+
+test("plain-source path notes survive editing and can be cleared without changing surrounding comments", () => {
+  const raw = [
+    "server {", "    listen 9080;", "    server_name example.test;",
+    "    location / { return 200 ok; }", "    # 保留我的注释",
+    "    location /api/ { return 200 ok; }", "    location = /api/ { return 200 ok; }", "}",
+  ].join("\r\n");
+  const file = {name: "custom-notes.conf", content: raw};
+  const {source} = sourceBlock(sourceEntries([file])[0]);
+  const locations = importBlocks(raw, "").rules[0].locations;
+  locations[0].name = '下载 # "A"';
+  locations[1].custom_note = true;
+  const saved = updateSourceBlock(source, raw, raw, locations).content;
+  const reopened = importBlocks(saved, "").rules[0].locations;
+  assert.deepEqual(reopened.map(l => [l.name, l.custom_note]), [['下载 # "A"', true], ["/api/", true]]);
+  assert.equal(withSourceLocationNotes(saved, reopened), saved);
+  assert.equal(withSourceLocationNotes(saved, []), raw);
+  const inline = raw.replace("    # 保留我的注释\r\n    location /api/", "    location /other/ { return 200 ok; } location /api/");
+  assert.equal(importBlocks(withSourceLocationNotes(inline, locations), "").rules[0].locations[1].name, locations[0].name);
+});
 
 test("preserve line offsets, skip maps, and handle escaped or quoted delimiters", () => {
   const content =
@@ -244,6 +266,29 @@ test("import UTF-8 directory listings without dropping independent charset setti
     "root /srv/files; charset utf-8;",
     "proxy_pass http://127.0.0.1:9000; charset utf-8;",
   ]) assert.throws(() => parse(body), /charset/);
+});
+
+test("tracked static sites retain directory options and report the original unsupported directive", () => {
+  const config = `# imported site
+server {
+  listen 9080;
+  server_name files.test;
+  set $fnproxy_rule_id "07661d5c20dc5a25";
+  location ^~ /json/ { alias /srv/files/; autoindex_format json; autoindex_exact_size off; autoindex_localtime on; autoindex on; }
+  location / { root /srv/files; autoindex on; charset utf-8; }
+}`;
+  const candidate = text => sourceRuleCandidate(sourceEntries([{name: "custom-files.conf", content: text}])[0], []);
+  const {rule, generated} = candidate(config);
+  assert.equal(generated, false);
+  assert.equal(rule.root_location.autoindex_format, undefined);
+  const listing = rule.locations[0].settings;
+  assert.equal(listing.autoindex_format, "json");
+  assert.equal(listing.autoindex_exact_size, false);
+  assert.equal(listing.autoindex_localtime, true);
+  for (const directive of ["autoindex_format other", "autoindex_format json extra", "autoindex_format json; autoindex_format html", "autoindex_exact_size invalid", "random_index on"]) {
+    assert.throws(() => candidate(config.replace("autoindex_format json", directive)), /第 6 行 · 请保留为原文/);
+  }
+  assert.throws(() => candidate(config.replace("autoindex on; }", "autoindex off; }")), /autoindex_format json/);
 });
 
 test("conversion errors refer to the complete file, including preceding server blocks", async () => {

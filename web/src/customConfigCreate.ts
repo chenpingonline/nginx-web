@@ -14,6 +14,9 @@ type HTTPRule = (NonNullable<ReturnType<typeof importBlocks>["rules"]>[number] |
 // a family matters (regular-expression locations, ACLs and rewrite phases).
 function groupKey(node: Block) {
   const name = node.words[0];
+  // The renderer puts the plain root first. Nginx selects prefix locations by
+  // length; moving this one does not change the order of regex locations.
+  if (name === "location" && node.words.length === 2 && node.words[1] === "/") return "location /";
   if (name === "allow" || name === "deny") return "acl";
   if (["set", "rewrite", "return", "if", "break"].includes(name)) return "rewrite-phase";
   return name;
@@ -168,6 +171,7 @@ async function previewFile(file: CustomConfig, state: State) {
       throw new ConfigLineError(node.line, "表单类型与文件扩展名不匹配");
     if (stream) {
       const rule = form?.kind === "streams" ? {...form.value, enabled:true} : rawStream(node, state, true, poolIDs).value;
+      if (!form) rule.name = file.name;
       attachComments(rule, block);
       streams.push(rule);
     } else {
@@ -175,6 +179,7 @@ async function previewFile(file: CustomConfig, state: State) {
       if (usesTrackingVariable(node) && !node.children.some(d => d.words[0] === "set" && d.words[1] === "$fnproxy_rule_id"))
         throw new ConfigLineError(node.line, "此站点依赖原有的 $fnproxy_rule_id");
       const rule: HTTPRule = form?.kind === "rules" ? {...form.value, enabled:true} : importBlocks(raw, "", node.line, poolIDs, true).rules![0];
+      if (!form) rule.name = file.name;
       attachComments(rule, block);
       rules.push(rule);
     }

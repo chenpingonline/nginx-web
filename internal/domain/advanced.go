@@ -261,6 +261,9 @@ type LocationSettings struct {
 	StaticAlias          bool               `json:"static_alias"`
 	IndexFiles           []string           `json:"index_files"`
 	AutoIndex            bool               `json:"autoindex"`
+	AutoIndexFormat      string             `json:"autoindex_format,omitempty"`
+	AutoIndexExactSize   *bool              `json:"autoindex_exact_size,omitempty"`
+	AutoIndexLocaltime   *bool              `json:"autoindex_localtime,omitempty"`
 	Expires              string             `json:"expires,omitempty"`
 	TryFiles             []string           `json:"try_files"`
 	ReturnCode           int                `json:"return_code"`
@@ -294,12 +297,13 @@ type LocationSettings struct {
 }
 
 type LocationRule struct {
-	ID       string           `json:"id"`
-	Name     string           `json:"name"`
-	Enabled  bool             `json:"enabled"`
-	Path     string           `json:"path"`
-	Match    string           `json:"match"`
-	Settings LocationSettings `json:"settings"`
+	ID         string           `json:"id"`
+	Name       string           `json:"name"`
+	CustomNote bool             `json:"custom_note,omitempty"`
+	Enabled    bool             `json:"enabled"`
+	Path       string           `json:"path"`
+	Match      string           `json:"match"`
+	Settings   LocationSettings `json:"settings"`
 }
 
 var variablePattern = regexp.MustCompile(`^\$[A-Za-z0-9_]+$`)
@@ -614,6 +618,10 @@ func NormalizeHTTPLocations(rule *ProxyRule) {
 		location := &rule.Locations[index]
 		location.Name = strings.TrimSpace(location.Name)
 		location.Path = strings.TrimSpace(location.Path)
+		if location.Name == "" {
+			location.Name = location.Path
+			location.CustomNote = false
+		}
 		location.Match = strings.ToLower(strings.TrimSpace(location.Match))
 		if location.ID == "" {
 			location.ID = RandomID()
@@ -692,6 +700,11 @@ func ValidateLocationSettings(settings LocationSettings, pools map[string]Upstre
 		return errors.New("Location 转发服务协议不支持")
 	}
 	if settings.BackendType == "static" {
+		switch settings.AutoIndexFormat {
+		case "", "html", "xml", "json", "jsonp":
+		default:
+			return errors.New("目录列表格式只支持 HTML、XML、JSON 或 JSONP")
+		}
 		if !strings.HasPrefix(settings.StaticPath, "/") || strings.Contains(settings.StaticPath, "..") || strings.ContainsAny(settings.StaticPath, "\x00\r\n") {
 			return errors.New("静态文件目录必须是安全的绝对路径")
 		}
@@ -812,8 +825,11 @@ func ValidateHTTPLocations(rule ProxyRule, pools map[string]UpstreamPool) error 
 		if !idPattern.MatchString(location.ID) {
 			return errors.New("Location ID 格式不正确")
 		}
-		if len([]rune(location.Name)) < 1 || len([]rune(location.Name)) > 80 {
-			return errors.New("Location 名称长度不正确")
+		if location.Path == "" {
+			return errors.New("请填写自定义路径的匹配路径")
+		}
+		if (location.CustomNote || location.Name != location.Path) && len([]rune(location.Name)) > 80 {
+			return errors.New("自定义路径备注最多可填写 80 个字符")
 		}
 		regex := location.Match == "regex" || location.Match == "regex_i"
 		named := location.Match == "named"

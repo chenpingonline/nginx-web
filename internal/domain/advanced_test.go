@@ -3,9 +3,46 @@ package domain
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestLocationDefaultNoteFollowsLongPath(t *testing.T) {
+	path := "/" + strings.Repeat("a", 90)
+	settings := defaultLocationSettings()
+	settings.UpstreamHost, settings.UpstreamPort = "127.0.0.1", 8080
+	rule := ProxyRule{RootLocation: settings, Locations: []LocationRule{{
+		ID: RandomID(), Path: path, Settings: settings,
+	}}}
+	NormalizeHTTPLocations(&rule)
+	if rule.Locations[0].Name != path || rule.Locations[0].CustomNote {
+		t.Fatalf("expected the full path as the default note: %+v", rule.Locations[0])
+	}
+	if err := ValidateHTTPLocations(rule, nil); err != nil {
+		t.Fatal(err)
+	}
+	rule.Locations[0].CustomNote = true
+	if err := ValidateHTTPLocations(rule, nil); err == nil {
+		t.Fatal("expected an error for a custom note over 80 characters")
+	}
+}
+
+func TestStaticAutoindexFormat(t *testing.T) {
+	loc := defaultLocationSettings()
+	loc.BackendType, loc.StaticPath, loc.AutoIndex = "static", "/site", true
+	NormalizeLocationSettings(&loc)
+	for _, format := range []string{"", "html", "xml", "json", "jsonp"} {
+		loc.AutoIndexFormat = format
+		if err := ValidateLocationSettings(loc, nil); err != nil {
+			t.Errorf("format %q: %v", format, err)
+		}
+	}
+	loc.AutoIndexFormat = "json; autoindex off"
+	if ValidateLocationSettings(loc, nil) == nil {
+		t.Error("invalid directory format accepted")
+	}
+}
 
 func TestNormalizeStreamRuleSerializesEmptyListsAsArrays(t *testing.T) {
 	for _, input := range []string{
