@@ -59,4 +59,4 @@ make build-all
 
 输出为 `dist/nginx-web-<version>-linux-{amd64,arm64}.tar.gz` 和各包的 `.sha256`。Linux 与飞牛打包调用同一个 `scripts/stage-app.sh`，共享 Go/Vue 源码和 Nginx。
 
-核心仓库的 CI 在临时 Linux runner 上验证实际 systemd 安装、非 root 运行、HTTP/HTTPS 低端口、认证、重启和卸载保留。容器内验证不等于真实服务器或飞牛安装验证。
+在运行 systemd 的临时 Linux 虚拟机上安装测试包后，可执行 `sudo python3 linux/tests/service.py` 验证服务身份、低端口代理、认证和重启。

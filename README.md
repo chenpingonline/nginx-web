@@ -6,7 +6,6 @@
 
 **面向 Linux、Docker 与飞牛 fnOS 的 Nginx 可视化管理器**
 
-[![Build](https://github.com/chenpingonline/nginx-web/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/chenpingonline/nginx-web/actions/workflows/build.yml)
 ![Linux](https://img.shields.io/badge/Linux-AMD64%20%7C%20ARM64-2ea44f)
 [![NGINX](https://img.shields.io/badge/Core-NGINX%201.30.7-009639)](https://nginx.org/)
 [![License](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
@@ -96,7 +95,7 @@ Linux / Docker 管理入口：浏览器 → 管理 HTTP 端口 → Go 管理服�
 
 ### Linux
 
-从 [成功的 CI 构建](https://github.com/chenpingonline/nginx-web/actions/workflows/build.yml) 获取安装包，或按下文从源码构建。将对应架构的包和校验文件复制到目标 Linux 服务器。以 AMD64 的 0.3.9 包为例：
+在源码根目录运行 `make build-all`，从 `dist/` 将对应架构的安装包和校验文件复制到目标 Linux 服务器。下面以 AMD64 的 0.3.9 包为例。
 
 ```bash
 sha256sum -c nginx-web-0.3.9-linux-amd64.tar.gz.sha256
@@ -232,7 +231,7 @@ ACME 当前支持 DNS-01，尚不支持 HTTP-01、IP 地址签发或飞牛系统
 
 Basic Auth 文件、客户端 CA、静态目录等外部路径必须显式授权并允许应用用户访问。Linux 的服务目录权限与 systemd 写入范围、Docker 挂载及端口映射、飞牛访问权限分别在部署文档中说明。
 
-CI 验证通用 Go/Vue、原生 AMD64 Linux systemd 和 Docker 集成；飞牛的权限与生命周期测试在打包仓库。构建、容器及 CI 测试不能替代目标服务器或实体 fnOS 设备的安装、升级与使用验证。
+运行 `make test` 可验证 Go 和 Vue，运行 `make docker-test` 可验证本地构建的容器镜像。飞牛的权限与生命周期测试在打包仓库。
 
 ## 开发与贡献
 
