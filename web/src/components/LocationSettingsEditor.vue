@@ -281,7 +281,7 @@ async function directoryAction(action: "select" | "authorize") {
           <div class="checkbox-row">
             <input :id="errorPageId" type="checkbox" :checked="!!model.error_pages" @change="toggleErrorPages" />
             <label :id="errorPageId + '-label'" :for="errorPageId">自定义错误页</label>
-            <HelpHint v-if="model.error_pages" label="查看错误页状态码说明" text="例如，403 指向首页时，两种选法都能显示首页。选「页面正常时返回 200」会采用首页的实际状态码，找不到首页时会返回 404。" />
+            <HelpHint v-if="model.error_pages" label="查看错误页状态码说明" text="选择「返回 200」后，如果能正常读取指定的错误页，就返回 200。例如，找不到 /404.html 时仍会返回 404。" />
           </div>
         </div>
         <template v-if="model.error_pages">
@@ -296,7 +296,7 @@ async function directoryAction(action: "select" | "authorize") {
               <AppSelect :id="errorPageId + '-mode-' + code" class="select" :disabled="!model.error_pages[code]?.path"
                 :model-value="model.error_pages[code]?.use_target_status ? 'target' : 'original'" @update:model-value="updateErrorPageMode(code, $event)">
                 <option value="original">{{ code === 403 ? "返回 403（禁止访问）" : "返回 404（未找到）" }}</option>
-                <option value="target">页面正常时返回 200</option>
+                <option value="target">返回 200</option>
               </AppSelect>
             </div>
           </template>
