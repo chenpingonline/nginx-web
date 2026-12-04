@@ -3,6 +3,7 @@ package httpapi
 import (
 	"compress/gzip"
 	"encoding/json"
+	"github.com/chenpingonline/nginx-web/internal/domain"
 	"github.com/chenpingonline/nginx-web/internal/service"
 	webassets "github.com/chenpingonline/nginx-web/web"
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -12,12 +13,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
 func TestGatewayCompatibilityHTMLAndScriptRewrite(t *testing.T) {
 	prefix := "/app/nginx-web/proxy/router"
-	html, err := rewriteGatewayHTML(`<html><head><script type="module" src="/static/js/index.js"></script><link href="//cdn.example/style.css" rel="stylesheet"></head><body><a href="/login">Login</a></body></html>`, prefix, "http://router.test")
+	html, err := rewriteGatewayHTML(`<html><head><script type="module" src="/static/js/index.js"></script><link href="//cdn.example/style.css" rel="stylesheet"></head><body><a href="/login">Login</a></body></html>`, prefix, domain.GatewayRoute{Target: "http://router.test", Compatibility: "subpath"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +33,7 @@ func TestGatewayCompatibilityHTMLAndScriptRewrite(t *testing.T) {
 	}
 	source := "/* __vite__mapDeps vite:preloadError */const router=make(routes.map(e=>wrap({element:render({children:e.element})})).concat(extra));const preload=function(e){return\"/\"+e};fetch(\"/Action/call\");window.location.href=\"/\";const routes2=[{path:\"/login\"}];"
 	response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/javascript"}, "Etag": []string{"old"}}, Body: io.NopCloser(strings.NewReader(source))}
-	if err := rewriteGatewayResponse(response, prefix, "http://router.test"); err != nil {
+	if err := rewriteGatewayResponse(response, prefix, domain.GatewayRoute{Target: "http://router.test", Compatibility: "subpath"}); err != nil {
 		t.Fatal(err)
 	}
 	rewritten, _ := io.ReadAll(response.Body)
@@ -51,7 +53,7 @@ func TestGatewayCompatibilityRewriterHandlesCompressedCSSAndLeavesJSON(t *testin
 	compressed.Write([]byte(`a{background:url(/static/images/bg.png)}`))
 	compressed.Close()
 	response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/css"}, "Content-Encoding": []string{"gzip"}}, Body: io.NopCloser(strings.NewReader(body.String()))}
-	if err := rewriteGatewayResponse(response, "/gateway/test", "http://router.test"); err != nil {
+	if err := rewriteGatewayResponse(response, "/gateway/test", domain.GatewayRoute{Target: "http://router.test", Compatibility: "subpath"}); err != nil {
 		t.Fatal(err)
 	}
 	actual, _ := io.ReadAll(response.Body)
@@ -60,7 +62,7 @@ func TestGatewayCompatibilityRewriterHandlesCompressedCSSAndLeavesJSON(t *testin
 	}
 	original := `{"message":"/Action/call"}`
 	response = &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(original))}
-	if err := rewriteGatewayResponse(response, "/gateway/test", "http://router.test"); err != nil {
+	if err := rewriteGatewayResponse(response, "/gateway/test", domain.GatewayRoute{Target: "http://router.test", Compatibility: "subpath"}); err != nil {
 		t.Fatal(err)
 	}
 	actual, _ = io.ReadAll(response.Body)
@@ -122,7 +124,7 @@ func TestGatewayCompatibilityResourcesAcrossDeviceLayouts(t *testing.T) {
 		}
 	}
 	source := `<head><base href="/admin/"><meta http-equiv="refresh" content="1;url=/signin"><style>.x{background:url('/images/a.png')} @import "/themes/dark.css";</style><script type="application/json">{"url":"/static/data"}</script></head><body><img srcset="/images/a.png 1x, /images/b.png 2x"><form action="/cgi/login"><button formaction="/cgi/logout">out</button></form><script>fetch('/api/login');window.location.href='/start';</script><a href="#/network">Network</a></body>`
-	got, err := rewriteGatewayHTML(source, prefix, target)
+	got, err := rewriteGatewayHTML(source, prefix, domain.GatewayRoute{Target: target, Compatibility: "subpath"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,11 +156,168 @@ func TestGatewayCompatibilityLegacyDeviceCharset(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/html; charset=gbk"}}, Body: io.NopCloser(strings.NewReader(encoded))}
-	if err := rewriteGatewayResponse(response, "/proxy/camera", "http://camera.test"); err != nil {
+	if err := rewriteGatewayResponse(response, "/proxy/camera", domain.GatewayRoute{Target: "http://camera.test", Compatibility: "subpath"}); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := io.ReadAll(response.Body)
 	if !strings.Contains(string(data), "摄像头管理") || strings.Contains(string(data), "gbk") || response.Header.Get("Content-Type") != "text/html; charset=utf-8" {
 		t.Fatalf("invalid converted page: %s", data)
+	}
+}
+
+func TestGatewayOptionalPageBase(t *testing.T) {
+	const prefix = "/app/nginx-web/proxy/one"
+	for _, tc := range []struct{ name, input, href string }{
+		{"missing", "", prefix + "/"},
+		{"target only", `<base target="_blank">`, prefix + "/"},
+		{"existing", `<base href="/admin/ui/">`, prefix + "/ui/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := `<head><meta http-equiv="Content-Security-Policy" content="base-uri 'self'"><script src="/app.js"></script>` + tc.input + `</head>`
+			for _, mode := range []string{"", "subpath"} {
+				result, err := rewriteGatewayHTML(source, prefix, domain.GatewayRoute{Target: "https://example.test/admin", UseGatewayBase: true, Compatibility: mode})
+				if err != nil {
+					t.Fatal(err)
+				}
+				i := strings.Index(result, "<base")
+				if strings.Count(result, "<base") != 1 || !strings.Contains(result, `href="`+tc.href+`"`) || i < strings.Index(result, "Content-Security-Policy") || i > strings.Index(result, "app.js") {
+					t.Fatalf("incorrect base or ordering: %s", result)
+				}
+				if strings.Contains(result, "__gateway_compat.js") != (mode == "subpath") {
+					t.Fatalf("independent link setting lost: %s", result)
+				}
+			}
+		})
+	}
+}
+
+func TestGatewayPageFallback(t *testing.T) {
+	const root = "/upstream/"
+	var homeHits atomic.Int32
+	var rootFails atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == root {
+			homeHits.Add(1)
+			if r.URL.RawQuery != "" || r.Header.Get("If-None-Match") != "" {
+				t.Error("fallback sent deep-link query or validator")
+			}
+			if r.Header.Get("X-Forwarded-Prefix") != gatewayPrefix+"/proxy/music" {
+				t.Error("missing gateway prefix")
+			}
+			if rootFails.Load() {
+				http.Error(w, "home down", 503)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			io.WriteString(w, "<title>Homepage</title>")
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "data") {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		w.WriteHeader(404)
+		io.WriteString(w, "upstream 404")
+	}))
+	defer upstream.Close()
+	api, svc, _ := gatewayTestAPI(t, upstream.URL+"/upstream")
+	route, _ := svc.GatewayRoute("music")
+	run := func(method, suffix, accept, mode, dest string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, gatewayPrefix+"/proxy/music/"+suffix, nil)
+		r.Header.Set("X-Trim-Isadmin", "true")
+		r.Header.Set("Accept", accept)
+		r.Header.Set("Sec-Fetch-Mode", mode)
+		r.Header.Set("Sec-Fetch-Dest", dest)
+		r.Header.Set("If-None-Match", `"deep"`)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		return w
+	}
+	if w := run("GET", "view", "text/html", "navigate", "document"); w.Code != 404 || homeHits.Load() != 0 {
+		t.Fatal("unconfigured service used fallback")
+	}
+	route.PageFallback = true
+	if _, err := svc.SaveGatewayRoute(route.ID, route); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ method, suffix, accept, mode, dest string }{
+		{"GET", "view/board?sort=1", "text/html", "navigate", "document"},
+		{"GET", "login", "text/html", "", ""},
+		{"GET", "view/", "text/html", "navigate", "iframe"},
+	} {
+		w := run(tc.method, tc.suffix, tc.accept, tc.mode, tc.dest)
+		if w.Code != 200 || w.Body.String() != "<title>Homepage</title>" || w.Header().Get("Location") != "" {
+			t.Fatalf("did not serve homepage in place: %d %s", w.Code, w.Body.String())
+		}
+	}
+	hits := homeHits.Load()
+	for _, tc := range []struct{ method, suffix, accept, mode, dest string }{
+		{"GET", "api/missing", "text/html", "navigate", "document"},
+		{"GET", "assets/noext", "text/html", "navigate", "document"},
+		{"GET", "missing.css", "text/html", "navigate", "document"},
+		{"GET", "data", "text/html", "navigate", "document"},
+		{"GET", "resource", "text/html", "cors", "empty"},
+		{"GET", "resource", "text/html", "", "script"},
+		{"GET", "resource", "application/json", "", ""},
+		{"GET", "resource", "text/html;q=0", "", ""},
+		{"HEAD", "view", "text/html", "navigate", "document"},
+		{"POST", "view", "text/html", "navigate", "document"},
+	} {
+		w := run(tc.method, tc.suffix, tc.accept, tc.mode, tc.dest)
+		if w.Code != 404 || homeHits.Load() != hits {
+			t.Fatalf("unexpected fallback for %+v: %d", tc, w.Code)
+		}
+	}
+	rootFails.Store(true)
+	w := run("GET", "view", "text/html", "navigate", "document")
+	if w.Code != 404 || w.Body.String() != "upstream 404" || homeHits.Load() != hits+1 {
+		t.Fatal("failed retry hid the original 404")
+	}
+}
+
+func TestGatewayHTMLReturnedForAssets(t *testing.T) {
+	const content = "<!doctype html><html><head></head><body>Upstream fallback</body></html>"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/missing.css" {
+			w.WriteHeader(http.StatusNotFound)
+		}
+		io.WriteString(w, content)
+	}))
+	defer upstream.Close()
+	api, svc, _ := gatewayTestAPI(t, upstream.URL)
+	route, _ := svc.GatewayRoute("music")
+	route.Compatibility, route.UseGatewayBase = "subpath", true
+	if _, err := svc.SaveGatewayRoute(route.ID, route); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path, dest, accept string
+		status             int
+		asset              bool
+	}{
+		{"/custom/index.js", "script", "*/*", 200, true},
+		{"/custom/index.css", "style", "text/css,*/*;q=0.1", 200, true},
+		{"/module.mjs", "", "*/*", 200, true},
+		{"/missing.css", "", "text/css", 404, true},
+		{"/login", "document", "text/html", 200, false},
+		{"/preview.js", "", "text/html", 200, false},
+	} {
+		r := httptest.NewRequest("GET", gatewayPrefix+"/proxy/music"+tc.path, nil)
+		r.Header.Set("X-Trim-Isadmin", "true")
+		r.Header.Set("Accept", tc.accept)
+		r.Header.Set("Sec-Fetch-Dest", tc.dest)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Fatalf("%s: status %d", tc.path, w.Code)
+		}
+		if tc.asset {
+			if w.Body.String() != content || w.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Fatalf("%s: served HTML as executable content", tc.path)
+			}
+		} else if !strings.Contains(w.Body.String(), "__gateway_compat.js") {
+			t.Fatalf("%s: document not adapted", tc.path)
+		}
 	}
 }

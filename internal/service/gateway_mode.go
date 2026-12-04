@@ -2,8 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
-	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -14,7 +12,6 @@ import (
 	"github.com/chenpingonline/nginx-web/internal/domain"
 	"github.com/chenpingonline/nginx-web/internal/gatewayclient"
 	"github.com/chenpingonline/nginx-web/internal/platform"
-	"golang.org/x/net/html"
 )
 
 // Inspect only declared local web services. Discovery has a shared deadline
@@ -81,46 +78,5 @@ func nativeGatewayPage(ctx context.Context, target, prefix string) bool {
 	if resp.StatusCode != http.StatusOK || kind != "text/html" {
 		return false
 	}
-	const limit = 256 << 10
-	body := &io.LimitedReader{R: resp.Body, N: limit + 1}
-	tokens := html.NewTokenizer(body)
-	base := &url.URL{Path: prefix}
-	evidence := false
-	for {
-		switch tokens.Next() {
-		case html.ErrorToken:
-			return errors.Is(tokens.Err(), io.EOF) && body.N > 0 && evidence
-		case html.StartTagToken, html.SelfClosingTagToken:
-			tag := tokens.Token()
-			for _, a := range tag.Attr {
-				if a.Key != "src" && a.Key != "href" && a.Key != "action" {
-					continue
-				}
-				value := strings.TrimSpace(a.Val)
-				if value == "" || strings.HasPrefix(value, "#") || strings.HasPrefix(value, "?") {
-					continue
-				}
-				ref, err := url.Parse(value)
-				if err != nil {
-					return false
-				}
-				if ref.Host != "" || ref.Scheme != "" {
-					if strings.EqualFold(ref.Host, u.Host) || tag.Data == "base" {
-						return false
-					}
-					continue
-				}
-				resolved := base.ResolveReference(ref)
-				if !strings.HasPrefix(resolved.Path, prefix) {
-					return false
-				}
-				if tag.Data == "base" && a.Key == "href" {
-					base = resolved
-				}
-				if a.Key == "src" || tag.Data == "base" || tag.Data == "link" {
-					evidence = true
-				}
-			}
-		}
-	}
+	return gatewayclient.NativePageLinks(resp.Body, u, prefix)
 }

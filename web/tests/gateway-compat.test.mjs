@@ -8,7 +8,7 @@ function makeStorage() {
   const values = new Map();
   return { get length() { return values.size; }, key: i => [...values.keys()][i] ?? null, getItem: k => values.get(String(k)) ?? null, setItem: (k,v) => values.set(String(k),String(v)), removeItem:k=>values.delete(String(k)) };
 }
-function device(id='one', storage=makeStorage()) {
+function device(id='one', storage=makeStorage(), styleClass) {
   const calls = [];
   class Element { setAttribute(k,v) { this[k] = v; } }
   class Resource extends Element { set href(v){this._href=v;} get href(){return this._href;} set src(v){this._src=v;} get src(){return this._src;} set action(v){this._action=v;} get action(){return this._action;} set poster(v){this._poster=v;} get poster(){return this._poster;} }
@@ -20,6 +20,10 @@ function device(id='one', storage=makeStorage()) {
     location:{host:'nas.example',protocol:'https:'},document:Object.assign(new Document(),{baseURI:'https://nas.example/app/nginx-web/proxy/'+id+'/pages/view.html'}),
     localStorage:storage,sessionStorage:makeStorage(), fetch(...args){calls.push(['fetch',...args]);return Promise.resolve();},open(...args){calls.push(['open',...args]);},history:{pushState(...args){calls.push(['push',...args]);},replaceState(...args){calls.push(['replace',...args]);}}
   });
+  if (styleClass) {
+    context.CSSStyleDeclaration = styleClass;
+    context.document.documentElement = {style: new styleClass()};
+  }
   context.window=context;
   vm.runInContext(source.replace('__GATEWAY_PREFIX__',JSON.stringify('/app/nginx-web/proxy/'+id)).replace('__GATEWAY_COOKIE_PREFIX__',JSON.stringify('ngw_'+id+'_')).replace('__GATEWAY_TARGET__',JSON.stringify('http://192.168.1.2:8080/admin')),context);
   return {context,calls,run: code=>vm.runInContext(code,context)};
@@ -53,4 +57,29 @@ test('device storage and cookies stay separate from NAS and other services',()=>
  assert.equal(storage.getItem('username'),'NAS');assert.equal(one.run(`localStorage.getItem('username')`),'router');assert.equal(two.run(`localStorage.getItem('username')`),null);
  assert.deepEqual(Array.from(one.run('Object.keys(localStorage)')).sort(),['token','username']);assert.equal(one.run('document.cookie'),'');
  assert.match(one.context.document.lastCookie,/^ngw_one_sess_key=one; Path=\/app\/nginx-web\/proxy\/one\//);assert.doesNotMatch(one.context.document.lastCookie,/Domain=/);
+});
+
+test('dynamic CSS resource URLs follow their service before the browser loads them', () => {
+  class Style {
+    values = new Map();
+    priorities = new Map();
+    setProperty(name, value, priority) { this.values.set(name, value); this.priorities.set(name, priority); }
+    getPropertyValue(name) { return this.values.get(name) ?? ''; }
+    set backgroundImage(value) { this.values.set('background-image', value); }
+    get backgroundImage() { return this.getPropertyValue('background-image'); }
+    get cssText() { return this.raw; }
+    set cssText(value) { this.raw = value; }
+  }
+  const d = device('photos', makeStorage(), Style);
+  const style = d.context.document.documentElement.style;
+  const prefix = 'https://nas.example/app/nginx-web/proxy/photos';
+  style.backgroundImage = 'linear-gradient(red, blue), url("/photo one.webp?v=1#preview")';
+  assert.equal(style.backgroundImage, 'linear-gradient(red, blue), url("' + prefix + '/photo%20one.webp?v=1#preview")');
+  style.setProperty('--wallpaper', "url('http://192.168.1.2:8080/admin/one.jpg')", 'important');
+  assert.equal(style.getPropertyValue('--wallpaper'), 'url("' + prefix + '/one.jpg")');
+  assert.equal(style.priorities.get('--wallpaper'), 'important');
+  const original = `content:'url(/literal)'; /* url(/comment) */ mask:url(#icon);background:url(../relative.png),url(//cdn.example/a.png),url("data:image/svg+xml,%3Csvg%3E"),url(/app/nginx-web/proxy/photos/a.png)`;
+  style.cssText = original;
+  assert.equal(style.cssText, original);
+  assert.equal(d.run(`const el = new Element(); el.setAttribute('style', 'background: URL( /photo.jpg )'); el.style`), 'background: url("' + prefix + '/photo.jpg")');
 });

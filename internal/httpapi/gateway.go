@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path"
+	"strconv"
 	"strings"
 
 	"github.com/chenpingonline/nginx-web/internal/gatewayclient"
@@ -129,14 +132,22 @@ else document.addEventListener("DOMContentLoaded", () => document.body.textConte
 			}
 		}
 	}
+	var transport http.RoundTripper = gatewayclient.Transport(route)
+	if route.PageFallback && gatewayPageNavigation(r, suffix) {
+		transport = gatewayHomeFallback{transport: transport, home: strings.TrimRight(target.Path, "/") + "/"}
+	}
 	proxy := &httputil.ReverseProxy{
-		Transport:     gatewayclient.Transport(route),
+		Transport:     transport,
 		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			if route.UsesSubpathCompatibility() {
 				// Some devices publish only gzip static assets; decode before adapting text.
 				pr.Out.Header.Set("Accept-Encoding", "gzip")
+			} else if route.UseGatewayBase {
+				pr.Out.Header.Set("Accept-Encoding", "identity")
+			}
+			if route.UsesSubpathCompatibility() || route.UseGatewayBase {
 				pr.Out.Header.Del("If-None-Match")
 				pr.Out.Header.Del("If-Modified-Since")
 			}
@@ -198,8 +209,8 @@ else document.addEventListener("DOMContentLoaded", () => document.body.textConte
 				c.Path = prefix + "/"
 				res.Header.Add("Set-Cookie", c.String())
 			}
-			if route.UsesSubpathCompatibility() {
-				return rewriteGatewayResponse(res, prefix, route.Target, entry.String())
+			if route.UsesSubpathCompatibility() || route.UseGatewayBase {
+				return rewriteGatewayResponse(res, prefix, route, entry.String())
 			}
 			return nil
 		},
@@ -211,4 +222,76 @@ else document.addEventListener("DOMContentLoaded", () => document.body.textConte
 		},
 	}
 	proxy.ServeHTTP(w, r)
+}
+
+func gatewayPageNavigation(r *http.Request, suffix string) bool {
+	if r.Method != http.MethodGet || r.ContentLength != 0 || suffix == "" || r.Header.Get("Range") != "" || r.Header.Get("Upgrade") != "" || r.Header.Get("X-Requested-With") != "" {
+		return false
+	}
+	if mode := r.Header.Get("Sec-Fetch-Mode"); mode != "" && mode != "navigate" {
+		return false
+	}
+	switch r.Header.Get("Sec-Fetch-Dest") {
+	case "", "document", "iframe", "frame":
+	default:
+		return false
+	}
+	first, _, _ := strings.Cut(strings.ToLower(suffix), "/")
+	switch first {
+	case "api", "assets", "static", ".well-known":
+		return false
+	}
+	if path.Ext(strings.TrimRight(suffix, "/")) != "" {
+		return false
+	}
+	for _, item := range strings.Split(r.Header.Get("Accept"), ",") {
+		kind, params, err := mime.ParseMediaType(strings.TrimSpace(item))
+		if err == nil && kind == "text/html" {
+			if params["q"] == "" {
+				return true
+			}
+			q, err := strconv.ParseFloat(params["q"], 64)
+			if err == nil && q > 0 && q <= 1 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Retry through the same transport with the already-filtered upstream headers.
+// Keep the original 404 unless the configured service root serves an HTML page.
+type gatewayHomeFallback struct {
+	transport http.RoundTripper
+	home      string
+}
+
+func (f gatewayHomeFallback) RoundTrip(req *http.Request) (*http.Response, error) {
+	response, err := f.transport.RoundTrip(req)
+	if err != nil || response.StatusCode != http.StatusNotFound {
+		return response, err
+	}
+	kind, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if kind != "" && kind != "text/html" && kind != "text/plain" {
+		return response, nil
+	}
+	home := req.Clone(req.Context())
+	home.Body, home.GetBody = nil, nil
+	home.URL.Path, home.URL.RawPath = f.home, ""
+	home.URL.RawQuery, home.URL.ForceQuery = "", false
+	for _, h := range []string{"If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range"} {
+		home.Header.Del(h)
+	}
+	index, err := f.transport.RoundTrip(home)
+	if err != nil {
+		return response, nil
+	}
+	kind, _, _ = mime.ParseMediaType(index.Header.Get("Content-Type"))
+	if index.StatusCode != http.StatusOK || kind != "text/html" {
+		index.Body.Close()
+		return response, nil
+	}
+	response.Body.Close()
+	index.Header.Set("Cache-Control", "private, no-store")
+	return index, nil
 }

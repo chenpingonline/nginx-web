@@ -26,6 +26,52 @@
       return url.href;
     } catch { return value; }
   };
+  // Inline styles set by frameworks reach the CSSOM after the HTML response was rewritten.
+  // Skip comments and quoted CSS strings, including content: "url(...)".
+  const cssTokens = /\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\burl\(\s*(?:"((?:\\[\s\S]|[^"\\])*)"|'((?:\\[\s\S]|[^'\\])*)'|((?:\\[\s\S]|[^"'()\s\\])+))\s*\)/gi;
+  function scopedStyle(value) {
+    if (typeof value !== "string" || !/url\(/i.test(value)) return value;
+    return value.replace(cssTokens, (token, doubleQuoted, singleQuoted, bare, offset) => {
+      const url = doubleQuoted ?? singleQuoted ?? bare;
+      if (!url || /[\w-]/.test(value.charAt(offset - 1)) || !/^(?:\/|https?:\/\/)/i.test(url) || url.includes("\\") || url.startsWith(prefix + "/")) return token;
+      const scoped = scopedURL(url);
+      return scoped === url ? token : "url(" + JSON.stringify(scoped) + ")";
+    });
+  }
+  const declaration = window.CSSStyleDeclaration?.prototype;
+  if (declaration) {
+    const setProperty = declaration.setProperty;
+    declaration.setProperty = function(name, value, priority) {
+      return setProperty.call(this, name, scopedStyle(value), priority);
+    };
+    const cssText = Object.getOwnPropertyDescriptor(declaration, "cssText");
+    if (cssText?.set) Object.defineProperty(declaration, "cssText", {
+      ...cssText, set(value) { cssText.set.call(this, scopedStyle(value)); }
+    });
+
+    // Some engines expose CSS properties as named properties on each declaration,
+    // others provide native accessors on the declaration's prototype.
+    const style = document.documentElement.style;
+    const prototype = Object.getPrototypeOf(style);
+    for (const name of ["background", "background-image", "border-image", "border-image-source", "list-style", "list-style-image", "mask", "mask-image", "-webkit-mask-image", "cursor"]) {
+      const camel = name.replace(/^-webkit/, "webkit").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+      for (const property of new Set([camel, name])) {
+        if (!(property in style)) continue;
+        let owner = prototype;
+        while (owner && !Object.hasOwn(owner, property)) owner = Object.getPrototypeOf(owner);
+        const native = owner && Object.getOwnPropertyDescriptor(owner, property);
+        if (native && (!native.configurable || !native.set)) continue;
+        Object.defineProperty(owner || prototype, property, {
+          configurable: true, enumerable: native?.enumerable ?? true,
+          get: native?.get ?? function() { return this.getPropertyValue(name); },
+          set(value) {
+            if (native) native.set.call(this, scopedStyle(value));
+            else setProperty.call(this, name, scopedStyle(value), "");
+          }
+        });
+      }
+    }
+  }
   const fetchOriginal = window.fetch;
   window.fetch = function(input, init) {
     if (input instanceof Request) return fetchOriginal.call(this, new Request(scopedURL(input.url), input), init);
@@ -56,7 +102,10 @@
   }
   const setAttribute = Element.prototype.setAttribute;
   Element.prototype.setAttribute = function(name, value) {
-    return setAttribute.call(this, name, ["src", "href", "action", "poster"].includes(String(name).toLowerCase()) ? scopedURL(value) : value);
+    const key = String(name).toLowerCase();
+    if (key === "style") value = scopedStyle(value);
+    else if (["src", "href", "action", "poster"].includes(key)) value = scopedURL(value);
+    return setAttribute.call(this, name, value);
   };
   // Covers links/forms created via innerHTML without touching Hash navigation.
   document.addEventListener("click", event => {

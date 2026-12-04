@@ -203,10 +203,16 @@ func (a *API) handleAPI(w http.ResponseWriter, r *http.Request, apiPath string) 
 		domain.NormalizeGatewayRoute(&input)
 		input.ID = "abcdef123456"
 		input.Name = "连接检测"
-		input.Path = "probe"
+		pathMissing := input.Path == ""
+		if pathMissing {
+			input.Path = "probe"
+		}
 		if err := domain.ValidateGatewayRoutes([]domain.GatewayRoute{input}); err != nil {
 			writeAPIError(w, http.StatusBadRequest, err.Error())
 			return
+		}
+		if pathMissing {
+			input.Path = ""
 		}
 		writeJSON(w, http.StatusOK, gatewayclient.Probe(r.Context(), input))
 	case apiPath == "/api/gateway-routes" && r.Method == http.MethodPost:

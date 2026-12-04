@@ -39,3 +39,29 @@ func TestGatewayProbeAuthorizationAndNoMutation(t *testing.T) {
 		t.Fatal("probe mutated draft or applied state")
 	}
 }
+
+func TestGatewayProbeUsesSubmittedPathWithoutSaving(t *testing.T) {
+	const prefix = "/app/nginx-web/proxy/my-panel"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("X-Forwarded-Prefix"); got != prefix {
+			t.Errorf("prefix = %q", got)
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<img src="` + r.Header.Get("X-Forwarded-Prefix") + `/logo.png">`))
+	}))
+	defer upstream.Close()
+	api, svc, _ := gatewayTestAPI(t, "http://127.0.0.1:8080")
+	before := svc.State()
+	request := httptest.NewRequest(http.MethodPost, "/api/gateway-probe", strings.NewReader(`{"target":"`+upstream.URL+`","path":"my-panel"}`))
+	request.Header.Set("X-FnProxy-Request", "1")
+	request.Header.Set("X-Trim-Isadmin", "true")
+	response := httptest.NewRecorder()
+	api.ServeHTTP(response, request)
+	var result gatewayclient.ProbeResult
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Advice == nil || result.Advice.AutoFixLinks == nil || *result.Advice.AutoFixLinks {
+		t.Fatal(response.Body.String())
+	}
+	if !reflect.DeepEqual(before, svc.State()) {
+		t.Fatal("probe changed the saved state")
+	}
+}

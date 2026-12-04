@@ -10,9 +10,13 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/chenpingonline/nginx-web/internal/domain"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
@@ -128,13 +132,41 @@ func rewriteGatewayJS(source, prefix, target string, entry ...string) string {
 	return source
 }
 
-func rewriteGatewayResponse(response *http.Response, prefix, target string, entry ...string) error {
+// A history fallback on the upstream may return its HTML shell for a missing asset.
+func gatewayScriptOrStylesheet(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	switch r.Header.Get("Sec-Fetch-Dest") {
+	case "script", "style", "worker", "sharedworker", "serviceworker":
+		return true
+	case "":
+		// Older clients and HTTP origins may omit Fetch Metadata.
+		if r.URL != nil && r.Header.Get("Sec-Fetch-Mode") != "navigate" && !strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") {
+			switch strings.ToLower(path.Ext(r.URL.Path)) {
+			case ".js", ".mjs", ".css":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func rewriteGatewayResponse(response *http.Response, prefix string, route domain.GatewayRoute, entry ...string) error {
 	kind := strings.ToLower(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]))
+	if kind == "text/html" && gatewayScriptOrStylesheet(response.Request) {
+		response.Header.Set("X-Content-Type-Options", "nosniff")
+		response.Header.Set("Cache-Control", "no-store")
+		return nil
+	}
 	switch kind {
 	case "application/x-javascript", "text/ecmascript", "application/ecmascript":
 		kind = "application/javascript"
 	}
 	if response.Body == nil || response.StatusCode == http.StatusNotModified || response.StatusCode == http.StatusNoContent || response.StatusCode == http.StatusPartialContent || (response.Request != nil && response.Request.Method == http.MethodHead) {
+		return nil
+	}
+	if kind != "text/html" && !route.UsesSubpathCompatibility() {
 		return nil
 	}
 	if kind != "text/html" && kind != "text/css" && kind != "text/javascript" && kind != "application/javascript" {
@@ -184,11 +216,11 @@ func rewriteGatewayResponse(response *http.Response, prefix, target string, entr
 	text := string(raw)
 	switch kind {
 	case "text/html":
-		text, err = rewriteGatewayHTML(text, prefix, target, entry...)
+		text, err = rewriteGatewayHTML(text, prefix, route, entry...)
 	case "text/css":
-		text = rewriteGatewayCSS(text, prefix, target, entry...)
+		text = rewriteGatewayCSS(text, prefix, route.Target, entry...)
 	default:
-		text = rewriteGatewayJS(text, prefix, target, entry...)
+		text = rewriteGatewayJS(text, prefix, route.Target, entry...)
 	}
 	if err != nil {
 		return err
@@ -205,14 +237,16 @@ func rewriteGatewayResponse(response *http.Response, prefix, target string, entr
 	return nil
 }
 
-func rewriteGatewayHTML(source, prefix, target string, entry ...string) (string, error) {
+func rewriteGatewayHTML(source, prefix string, route domain.GatewayRoute, entry ...string) (string, error) {
+	target := route.Target
+	fixLinks := route.UsesSubpathCompatibility()
 	doc, err := html.Parse(strings.NewReader(source))
 	if err != nil {
 		return "", err
 	}
 	var visit func(*html.Node)
 	visit = func(node *html.Node) {
-		if node.Type == html.ElementNode {
+		if node.Type == html.ElementNode && fixLinks {
 			var refresh bool
 			for _, attr := range node.Attr {
 				if attr.Key == "http-equiv" && strings.EqualFold(attr.Val, "refresh") {
@@ -286,6 +320,9 @@ func rewriteGatewayHTML(source, prefix, target string, entry ...string) (string,
 				}
 			}
 		}
+		if route.UseGatewayBase && node.Type == html.ElementNode && node.Data == "head" {
+			setGatewayPageBase(node, prefix, target, entry...)
+		}
 		for child := node.FirstChild; child != nil; child = child.NextSibling {
 			visit(child)
 		}
@@ -294,6 +331,52 @@ func rewriteGatewayHTML(source, prefix, target string, entry ...string) (string,
 	var out bytes.Buffer
 	err = html.Render(&out, doc)
 	return out.String(), err
+}
+
+// Put the effective base before application scripts that read it during startup.
+func setGatewayPageBase(head *html.Node, prefix, target string, entry ...string) {
+	var base, lastPolicy *html.Node
+	href := prefix + "/"
+	foundHref := false
+	for child := head.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type != html.ElementNode {
+			continue
+		}
+		if child.Data == "meta" {
+			for _, attr := range child.Attr {
+				if attr.Key == "http-equiv" && strings.EqualFold(attr.Val, "Content-Security-Policy") {
+					lastPolicy = child
+				}
+			}
+		}
+		if child.Data != "base" || foundHref {
+			continue
+		}
+		if base == nil {
+			base = child
+		}
+		for i, attr := range child.Attr {
+			if attr.Key == "href" {
+				if attr.Val != "" {
+					href = gatewayResourceURL(attr.Val, prefix, target, entry...)
+				}
+				child.Attr = slices.Delete(child.Attr, i, i+1)
+				foundHref = true
+				break
+			}
+		}
+	}
+	if base == nil {
+		base = &html.Node{Type: html.ElementNode, Data: "base"}
+	} else {
+		head.RemoveChild(base)
+	}
+	base.Attr = append(base.Attr, html.Attribute{Key: "href", Val: href})
+	before := head.FirstChild
+	if lastPolicy != nil {
+		before = lastPolicy.NextSibling
+	}
+	head.InsertBefore(base, before)
 }
 
 // Conservative lexical guard: quoted business strings, templates and comments are

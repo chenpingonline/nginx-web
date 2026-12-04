@@ -92,6 +92,7 @@ type ProbeResult struct {
 	HTTPStatus  int          `json:"http_status,omitempty"`
 	Certificate *Certificate `json:"certificate,omitempty"`
 	CanTrust    bool         `json:"can_trust"`
+	Advice      *PageAdvice  `json:"advice,omitempty"`
 }
 
 func inspectTLS(ctx context.Context, target *url.URL) (tls.ConnectionState, error) {
@@ -165,22 +166,24 @@ func Probe(ctx context.Context, route domain.GatewayRoute) ProbeResult {
 			return result
 		}
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodHead, route.Target, nil)
-	if err != nil {
-		result.Code = "invalid_target"
-		result.Message = "转发地址不合法"
-		return result
-	}
 	client := &http.Client{Transport: Transport(route), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	response, err := client.Do(request)
+	target.Path = strings.TrimRight(target.Path, "/") + "/"
+	var prefix string
+	if route.Path != "" {
+		prefix = "/app/nginx-web/proxy/" + route.Path + "/"
+	}
+	response, err := probeGET(ctx, client, target, prefix, "text/html")
 	if err != nil {
 		result.Code, result.Message = ErrorReason(err)
 		return result
 	}
-	response.Body.Close()
+	defer response.Body.Close()
 	result.HTTPStatus = response.StatusCode
 	result.Code = "connected"
 	result.Message = "连接成功"
+	if route.Path != "" {
+		result.Advice = entryPageAdvice(ctx, client, target, prefix, response)
+	}
 	if response.StatusCode >= 400 {
 		result.Message = "已连接，目标返回 HTTP " + response.Status
 	}

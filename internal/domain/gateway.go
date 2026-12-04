@@ -17,6 +17,8 @@ type GatewayRoute struct {
 	Target                string `json:"target"`
 	Enabled               bool   `json:"enabled"`
 	Compatibility         string `json:"compatibility,omitempty"`
+	UseGatewayBase        bool   `json:"use_gateway_base,omitempty"`
+	PageFallback          bool   `json:"page_fallback,omitempty"`
 	TrustFirstCertificate bool   `json:"trust_first_certificate,omitempty"`
 	TLSFingerprint        string `json:"tls_fingerprint,omitempty"`
 	TLSTrustTarget        string `json:"tls_trust_target,omitempty"`
