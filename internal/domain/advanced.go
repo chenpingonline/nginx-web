@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type RealIPSettings struct {
@@ -235,6 +236,11 @@ var mimeTypePattern = regexp.MustCompile(`^[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+$`)
 var conditionOperand = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 var parameterName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z_0-9]*$`)
 
+type ErrorPage struct {
+	Path            string `json:"path"`
+	UseTargetStatus bool   `json:"use_target_status,omitempty"`
+}
+
 type LocationSettings struct {
 	GatewayParams          *[]HeaderSetting   `json:"gateway_params,omitempty"`
 	DefaultType            string             `json:"default_type,omitempty"`
@@ -266,6 +272,7 @@ type LocationSettings struct {
 	AutoIndexLocaltime   *bool              `json:"autoindex_localtime,omitempty"`
 	Expires              string             `json:"expires,omitempty"`
 	TryFiles             []string           `json:"try_files"`
+	ErrorPages           map[int]ErrorPage  `json:"error_pages,omitempty"`
 	ReturnCode           int                `json:"return_code"`
 	ReturnTarget         string             `json:"return_target,omitempty"`
 	RedirectToHTTPS      bool               `json:"redirect_to_https"`
@@ -526,6 +533,9 @@ func NormalizeLocationSettings(settings *LocationSettings) {
 	settings.UpstreamPoolID = strings.TrimSpace(settings.UpstreamPoolID)
 	settings.UpstreamHost = strings.TrimSpace(strings.Trim(settings.UpstreamHost, "[]"))
 	settings.StaticPath = strings.TrimSpace(settings.StaticPath)
+	if settings.BackendType != "static" {
+		settings.ErrorPages = nil
+	}
 	settings.Expires = strings.TrimSpace(settings.Expires)
 	// Preserve literal return bodies, including trailing whitespace.
 	if settings.BackendType == "" {
@@ -716,6 +726,16 @@ func ValidateLocationSettings(settings LocationSettings, pools map[string]Upstre
 		for _, item := range settings.TryFiles {
 			if strings.ContainsAny(item, "\x00\r\n") {
 				return errors.New("Try Files 包含不允许的字符")
+			}
+		}
+		for code, page := range settings.ErrorPages {
+			if code != 403 && code != 404 {
+				return errors.New("自定义错误页仅支持 403 和 404")
+			}
+			if !strings.HasPrefix(page.Path, "/") || strings.HasPrefix(page.Path, "//") ||
+				strings.ContainsAny(page.Path, "$?#\\") || strings.IndexFunc(page.Path, unicode.IsControl) >= 0 ||
+				slices.Contains(strings.Split(page.Path, "/"), "..") {
+				return fmt.Errorf("%d 错误页必须填写以 / 开头的站内页面路径", code)
 			}
 		}
 	}

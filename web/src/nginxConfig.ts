@@ -447,6 +447,10 @@ export function withSourceLocationNotes(block: string, locations: LocationRule[]
   }
   return block;
 }
+export function validStaticErrorPagePath(path: string) {
+  return path.startsWith("/") && !path.startsWith("//") && !/[\\$?#\p{Cc}]/u.test(path) && !path.split("/").includes("..");
+}
+
 function convertLocation(source: string, node: Directive, pools: ReadonlyMap<string, string>, staticRoot = "", indexFiles = ["index.html"], preservePoolNames = false) {
   const note = locationNoteBefore(source, node)?.name;
   const [, ...args] = node.words;
@@ -555,6 +559,15 @@ function convertLocation(source: string, node: Directive, pools: ReadonlyMap<str
       continue;
     }
     if (d.children || seen.has(name)) unsupported(d);
+    if (name === "error_page" && settings.backend_type === "static") {
+      if (value !== "403" && value !== "404") unsupported(d);
+      const code = value === "403" ? 403 : 404;
+      const target = d.words.at(-1)!;
+      const useTargetStatus = d.words.length === 4 && d.words[2] === "=";
+      if ((!useTargetStatus && d.words.length !== 3) || !validStaticErrorPagePath(target) || settings.error_pages?.[code]) unsupported(d);
+      (settings.error_pages ??= {})[code] = { path: target, use_target_status: useTargetStatus };
+      continue;
+    }
     if (name === "proxy_redirect" && isProxy) {
       if (value === "default" && d.start < handler.start) unsupported(d);
       seen.add(name);

@@ -1456,6 +1456,15 @@ func (m *Manager) renderHTTPLocation(builder *strings.Builder, rule ProxyRule, p
 		if len(settings.IndexFiles) > 0 {
 			fmt.Fprintf(builder, "        index %s;\n", nginxArguments(settings.IndexFiles))
 		}
+		for _, code := range []int{403, 404} {
+			if page, ok := settings.ErrorPages[code]; ok {
+				mode := ""
+				if page.UseTargetStatus {
+					mode = " ="
+				}
+				fmt.Fprintf(builder, "        error_page %d%s %s;\n", code, mode, nginxArguments([]string{page.Path}))
+			}
+		}
 		if settings.AutoIndex {
 			builder.WriteString("        autoindex on;\n")
 			if settings.AutoIndexFormat != "" {

@@ -122,6 +122,31 @@ func TestAccessAllIsNotATrustedProxyNetwork(t *testing.T) {
 	}
 }
 
+func TestStaticErrorPageValidation(t *testing.T) {
+	loc := defaultLocationSettings()
+	loc.BackendType, loc.StaticPath = "static", "/site"
+	for _, tc := range []struct {
+		code int
+		path string
+		ok   bool
+	}{
+		{403, "/index.html", true}, {404, "/错误 页面/404.html", true},
+		{500, "/500.html", false}, {403, "", false}, {404, "404.html", false},
+		{404, "//example.test/file", false}, {404, "/a/../secret", false},
+		{404, "/$uri", false}, {404, "/a\r\nb", false}, {404, "/a\\b", false},
+	} {
+		loc.ErrorPages = map[int]ErrorPage{tc.code: {Path: tc.path}}
+		if err := ValidateLocationSettings(loc, nil); (err == nil) != tc.ok {
+			t.Errorf("%d %q: got %v, want valid=%t", tc.code, tc.path, err, tc.ok)
+		}
+	}
+	loc.BackendType = "proxy"
+	NormalizeLocationSettings(&loc)
+	if loc.ErrorPages != nil {
+		t.Fatal("static error pages persisted for a proxy")
+	}
+}
+
 func TestNormalizeLegacyStaticTryFiles(t *testing.T) {
 	for _, tc := range []struct{ input, want []string }{
 		{[]string{"$uri $uri/ /index.html"}, []string{"$uri", "$uri/", "/index.html"}},

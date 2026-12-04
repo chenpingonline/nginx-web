@@ -497,8 +497,12 @@ func TestStaticAutoindexOptions(t *testing.T) {
 func TestLocationDirectiveArguments(t *testing.T) {
 	loc := domain.LocationSettings{
 		BackendType: "static", StaticPath: "/site",
-		IndexFiles:        []string{"home page.html", "one,two.html"},
-		TryFiles:          []string{"$uri", "$uri/", "=404"},
+		IndexFiles: []string{"home page.html", "one,two.html"},
+		TryFiles:   []string{"$uri", "$uri/", "=404"},
+		ErrorPages: map[int]domain.ErrorPage{
+			403: {Path: "/index.html", UseTargetStatus: true},
+			404: {Path: "/未找到 页面.html"},
+		},
 		ValidReferers:     []string{"none", "blocked", "~example[0-9]{2,4}"},
 		NativeRefererArgs: true,
 	}
@@ -511,7 +515,8 @@ func TestLocationDirectiveArguments(t *testing.T) {
 		return output.String()
 	}
 	output := render()
-	for _, line := range []string{`index "home page.html" one,two.html;`, `valid_referers none blocked "~example[0-9]{2,4}";`} {
+	for _, line := range []string{`index "home page.html" one,two.html;`, `valid_referers none blocked "~example[0-9]{2,4}";`,
+		"error_page 403 = /index.html;", `error_page 404 "/未找到 页面.html";`} {
 		if !strings.Contains(output, line) {
 			t.Fatalf("missing %q in %s", line, output)
 		}

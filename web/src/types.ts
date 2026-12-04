@@ -160,6 +160,7 @@ export interface LocationSettings {
   autoindex_localtime?: boolean;
   expires: string;
   try_files: string[];
+  error_pages?: Partial<Record<403 | 404, { path: string; use_target_status?: boolean }>>;
   return_code: number;
   return_target: string;
   redirect_to_https: boolean;

@@ -5,6 +5,7 @@ import { TrimApp } from "@trimjs/web-app";
 import AppSelect from "./AppSelect.vue";
 import NginxListInput from "./NginxListInput.vue";
 import HelpHint from "./HelpHint.vue";
+import { validStaticErrorPagePath } from "../nginxConfig";
 import type { LocationSettings, UpstreamPool } from "../types";
 const standalone = __STANDALONE__;
 const container = __CONTAINER__;
@@ -89,6 +90,24 @@ function setStaticAlias(event: Event) {
 const upstreamPathId = useId();
 const staticAliasId = `static-alias-${useId()}`;
 const autoindexId = useId();
+const errorPageId = useId();
+const errorPageCodes = [403, 404] as const;
+type ErrorPageCode = typeof errorPageCodes[number];
+function toggleErrorPages(event: Event) {
+  if ((event.target as HTMLInputElement).checked) props.model.error_pages = {};
+  else delete props.model.error_pages;
+}
+function updateErrorPagePath(code: ErrorPageCode, event: Event) {
+  const input = event.target as HTMLInputElement;
+  const pages = props.model.error_pages!;
+  if (input.value) pages[code] = { ...pages[code], path: input.value };
+  else delete pages[code];
+  input.setCustomValidity(input.value && !validStaticErrorPagePath(input.value) ? "请填写以 / 开头的站内页面路径，例如 /404.html" : "");
+}
+function updateErrorPageMode(code: ErrorPageCode, mode: string) {
+  const page = props.model.error_pages?.[code];
+  if (page) page.use_target_status = mode === "target";
+}
 const listingFormats = ["html", "xml", "json", "jsonp"] as const;
 const listingOptions = [
   {key: "autoindex_exact_size", label: "HTML 文件大小", inherit: "沿用上级（默认按字节）", on: "按字节显示（如 12288）", off: "自动换算（K/M/G）"},
@@ -255,6 +274,32 @@ async function directoryAction(action: "select" | "authorize") {
         </div>
         <div class="field static-file-field"><label :for="autoindexId + '-index'">首页文件</label><NginxListInput :id="autoindexId + '-index'" v-model="model.index_files" directive="index" class="input" /></div>
         <div class="field static-file-field"><label :for="tryFilesId">Try Files</label><NginxListInput v-model="model.try_files" directive="try_files" class="input" :id="tryFilesId" placeholder="$uri $uri/ /index.html" /></div>
+      </section>
+
+      <section class="location-settings static-section full" :aria-labelledby="errorPageId + '-label'">
+        <div class="static-section-heading full">
+          <div class="checkbox-row">
+            <input :id="errorPageId" type="checkbox" :checked="!!model.error_pages" @change="toggleErrorPages" />
+            <label :id="errorPageId + '-label'" :for="errorPageId">自定义错误页</label>
+          </div>
+        </div>
+        <template v-if="model.error_pages">
+          <template v-for="code in errorPageCodes" :key="code">
+            <div class="field static-file-field">
+              <label :for="errorPageId + '-path-' + code">{{ code }} 页面路径</label>
+              <input :id="errorPageId + '-path-' + code" class="input" :value="model.error_pages[code]?.path ?? ''"
+                :placeholder="code === 403 ? '/index.html' : '/404.html'" @input="updateErrorPagePath(code, $event)" />
+            </div>
+            <div class="field static-file-field">
+              <label :for="errorPageId + '-mode-' + code">{{ code }} 状态码</label>
+              <AppSelect :id="errorPageId + '-mode-' + code" class="select" :disabled="!model.error_pages[code]?.path"
+                :model-value="model.error_pages[code]?.use_target_status ? 'target' : 'original'" @update:model-value="updateErrorPageMode(code, $event)">
+                <option value="original">保留原状态码</option>
+                <option value="target">使用目标页状态码</option>
+              </AppSelect>
+            </div>
+          </template>
+        </template>
       </section>
 
       <section class="location-settings static-section full" :aria-labelledby="autoindexId + '-label'">

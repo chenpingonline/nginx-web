@@ -58,6 +58,23 @@ test("custom maps keep their source line and context across mixed files", () => 
   assert.deepEqual(unreadable, [invalid]);
 });
 
+test("static error pages import independent paths and response modes", () => {
+  const config = directives => `server { listen 9080; server_name example.test;
+    location / { root "/vol1/1000/Web"; index index.html index.htm; ${directives} }
+    location /docs/ { alias /srv/docs/; error_page 404 = /docs/missing.html; }
+  }`;
+  const sample = "error_page 403 = /index.html;";
+  const rule = importBlocks(config(sample), "").rules[0];
+  assert.deepEqual(rule.root_location.error_pages, {403: {path: "/index.html", use_target_status: true}});
+  assert.deepEqual(rule.locations[0].settings.error_pages, {404: {path: "/docs/missing.html", use_target_status: true}});
+  const paired = importBlocks(config(sample + ' error_page 404 "/错误 页面.html";'), "").rules[0];
+  assert.deepEqual(paired.root_location.error_pages[404], {path: "/错误 页面.html", use_target_status: false});
+  for (const extra of ["error_page 403 /other;", "error_page 404 =200 /missing;", "error_page 500 /oops;",
+    "error_page 404 //other.test/;", "error_page 404 /../private;", "error_page 404 /$uri;"]) {
+    assert.throws(() => importBlocks(config(sample + extra), ""), /error_page/);
+  }
+});
+
 test("custom site summaries show only the root route's static directory alongside upstreams", () => {
   const content = `server { listen 39769; location / { root "/srv/static site"; } }
     server { root /srv/www; location / { try_files $uri /index.html; }
