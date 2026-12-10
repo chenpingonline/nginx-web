@@ -136,9 +136,16 @@ docker compose up -d
 
 ### 门户 iframe 嵌入
 
-在 Compose 的 `environment` 中设置 `FNPROXY_FRAME_ANCESTORS: "https://portal.example.com,http://127.0.0.1:3000"` 后重建容器。填写外层门户的来源（协议、主机和可选端口），多个来源用逗号分隔。默认只允许同源嵌入。门户中的 iframe 指向 Nginx Web 的管理地址。
+将以下配置合并到现有的 `compose.yaml`，把示例地址换成你的门户地址。多个来源用逗号分隔，包含协议、主机和可选端口。未配置时仅允许同源嵌入。
 
-门户页面中的写法如下。
+```yaml
+services:
+  nginx-web:
+    environment:
+      FNPROXY_FRAME_ANCESTORS: "https://portal.example.com,http://127.0.0.1:3000"
+```
+
+保存后运行 `docker compose up -d nginx-web` 重建容器。在门户页面中，将 iframe 的 `src` 指向 Nginx Web 管理地址。
 
 ```html
 <iframe src="https://nginx.example.com:8080/" title="Nginx Web"></iframe>
