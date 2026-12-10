@@ -8,7 +8,7 @@ Docker 专用文件统一放在本目录：`Dockerfile`、`Dockerfile.dockerigno
 
 ## 从 Docker Hub 部署
 
-镜像地址为 [chenpingonline/nginx-web](https://hub.docker.com/r/chenpingonline/nginx-web)。`latest` 和版本标签（例如 `0.3.12`）均包含 Linux AMD64、ARM64，Docker 会自动选择宿主架构，无需指定 `platform` 或使用架构后缀。
+镜像地址为 [chenpingonline/nginx-web](https://hub.docker.com/r/chenpingonline/nginx-web)。`latest` 和版本标签（例如 `0.7.4`）均包含 Linux AMD64、ARM64，Docker 会自动选择宿主架构，无需指定 `platform` 或使用架构后缀。
 
 Docker Hub Overview 使用本目录的 [DOCKERHUB.md](DOCKERHUB.md) 维护，包含无需克隆源码即可复制使用的 Compose 配置和部署步骤。
 
@@ -19,7 +19,7 @@ docker compose pull
 docker compose up -d --no-build
 ```
 
-需要固定版本时，在 `docker/.env` 中设置 `NGINX_WEB_IMAGE=chenpingonline/nginx-web:0.3.12`。升级时修改固定版本（使用 `latest` 时无需修改），再执行上述命令；继续使用原密码文件和数据卷。
+需要固定版本时，在 `docker/.env` 中设置 `NGINX_WEB_IMAGE=chenpingonline/nginx-web:0.7.4`。升级时修改固定版本（使用 `latest` 时无需修改），再执行上述命令；继续使用原密码文件和数据卷。
 
 ## 加载已打包镜像
 
@@ -123,10 +123,55 @@ volumes:
 | `FNPROXY_ADMIN_USER` | 初次默认 `admin`，后续默认保存的账号 |
 | `FNPROXY_ADMIN_PASSWORD_FILE` | 初始化 / 重设密码的文件路径 |
 | `FNPROXY_ADMIN_PASSWORD` | 密码文件的替代方式 |
+| `FNPROXY_FRAME_ANCESTORS` | 允许嵌入管理页的门户来源，默认仅同源 |
+| `FNPROXY_CORS_ORIGINS` | 允许跨域读取管理资源和调用接口的可信门户来源，默认关闭 |
+| `FNPROXY_TLS_CERT`、`FNPROXY_TLS_KEY` | 管理端口直接提供 HTTPS 时，同时指定容器内证书链和私钥的路径 |
 | `FNPROXY_COOKIE_SECURE` | 默认 `0`；HTTPS 管理入口设为 `1` |
 | `FNPROXY_ALLOWED_PATHS` | 默认空；外部目录以冒号分隔 |
 
 镜像路径默认为 `/data/etc`、`/data/var`、`/tmp/nginx-web`、`/run/nginx-web/app.sock`，通常无需修改对应 `FNPROXY_*` 路径变量。
+
+## 门户接入
+
+以下配置适用于 0.7.4 及以上版本。按门户使用的嵌入方式选择其中一项。
+
+### 门户 iframe 嵌入
+
+在 Compose 的 `environment` 中设置 `FNPROXY_FRAME_ANCESTORS: "https://portal.example.com,http://127.0.0.1:3000"` 后重建容器。填写外层门户的来源（协议、主机和可选端口），多个来源用逗号分隔。默认只允许同源嵌入。门户中的 iframe 指向 Nginx Web 的管理地址。
+
+门户页面中的写法如下。
+
+```html
+<iframe src="https://nginx.example.com:8080/" title="Nginx Web"></iframe>
+```
+
+此配置允许显示管理页面。跨站 iframe 登录仍受会话 Cookie 和浏览器策略限制。
+
+
+### Wujie 门户（Vue 3）
+
+假设浏览器打开的门户是 `http://127.0.0.1:3000`，管理服务在 `192.168.1.10:8080`。将下列项合并到现有 Compose 服务。证书须覆盖后台地址（用 IP 访问时须含该 IP 的 SAN），由用户浏览器信任，容器用户 10001 须能读取证书和私钥。
+
+```yaml
+services:
+  nginx-web:
+    environment:
+      FNPROXY_CORS_ORIGINS: "http://127.0.0.1:3000"
+      FNPROXY_TLS_CERT: /run/management-tls/fullchain.pem
+      FNPROXY_TLS_KEY: /run/management-tls/privkey.pem
+    volumes:
+      - ./management-tls:/run/management-tls:ro
+```
+
+确认使用 0.7.4 或以上版本后，执行 `docker compose up -d --force-recreate nginx-web`。管理端口现在直接提供 HTTPS。仅将完全信任的门户加入名单，它能代表已登录的管理员读取和修改配置。可用逗号分隔多个精确来源，默认关闭 CORS。普通 iframe 使用单独的 `FNPROXY_FRAME_ANCESTORS` 配置。
+
+在 Vue 3 门户安装 `npm install wujie-vue3`，在 `main.ts` 中导入 `import WujieVue from "wujie-vue3"`，并在挂载前执行 `app.use(WujieVue)`。在门户页面添加：
+
+```vue
+<WujieVue name="nginx-web" url="https://192.168.1.10:8080/" width="100%" height="800px" />
+```
+
+跨站登录使用 HTTPS 和按门户分区的会话 Cookie，浏览器须支持该 Cookie。使用外部 HTTPS 入口时也可按上文配置 `FNPROXY_COOKIE_SECURE=1`。同协议、同主机但端口不同的本地测试可以使用 HTTP，并省去 TLS 配置。
 
 ## 构建与验证
 

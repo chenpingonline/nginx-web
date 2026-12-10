@@ -122,7 +122,10 @@ docker compose pull
 docker compose up -d --no-build
 ```
 
-打开 `http://宿主地址:8080`，账号为 `admin`，密码使用上述文件内容。此初始化示例适用于首次部署；已有部署应继续使用原密码文件和数据卷。固定版本可在 `docker/.env` 设置 `NGINX_WEB_IMAGE=chenpingonline/nginx-web:0.3.12`。源码构建、离线镜像加载、端口映射、目录挂载和升级见 [Docker 部署说明](docker/README.md)。
+打开 `http://宿主地址:8080`，账号为 `admin`，密码使用上述文件内容。此初始化示例适用于首次部署；已有部署应继续使用原密码文件和数据卷。固定版本可在 `docker/.env` 设置 `NGINX_WEB_IMAGE=chenpingonline/nginx-web:0.7.4`。源码构建、离线镜像加载、端口映射、目录挂载和升级见 [Docker 部署说明](docker/README.md)。
+
+从 0.7.4 起，可在门户中用 iframe 嵌入后台，也可用 Wujie 加载页面、登录和保存配置。两种方式独立配置，示例见 [门户接入](docker/README.md#门户接入)。
+
 
 ### 飞牛 fnOS
 
